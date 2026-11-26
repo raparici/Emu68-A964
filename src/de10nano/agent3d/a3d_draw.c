@@ -2547,6 +2547,7 @@ int32_t a3d_clear(a3d_ctx *c, uint32_t what, uint32_t d1, uint32_t a1)
             a3d_bin_band_fb(&a3d_B, i, RIX_FB_MEMSET | RIX_FB_DEPTH);
             a3d_P.band[i] |= A3D_BT_ZDIRTY;
         }
+        a3d_zs_dead(c, 0u);
     }
     a3d_fbstate_end(c);
     return W3D_SUCCESS;
@@ -2573,6 +2574,7 @@ int32_t a3d_zspan(a3d_ctx *c, uint32_t op, uint32_t a1)
     const uint8_t *g = a3d_g_ptr(c->gctx);
     if (!a3d_be16(g + W3D_CTX_ZBUFFERALLOC) || c->depth == 0)
         return W3D_NOZBUFFER;
+    a3d_zs_disarm(c);
     a3d_drain_to(a3d_submit(c, 0));             /* unbounded: a Z read must see finished depth (rare) */
     if (x >= c->depth_w || y >= c->depth_h || n > c->depth_w - x)
         return W3D_ILLEGALINPUT;
@@ -2700,6 +2702,7 @@ A3D_MGLC_TEXT int32_t a3d_mglc_clear(a3d_ctx *c, uint32_t what, uint32_t argb, d
             a3d_bin_band_fb(&a3d_B, i, RIX_FB_MEMSET | RIX_FB_DEPTH);
             a3d_P.band[i] |= A3D_BT_ZDIRTY;
         }
+        a3d_zs_dead(c, 0u);
     }
     a3d_fbstate_end(c);
     return W3D_SUCCESS;

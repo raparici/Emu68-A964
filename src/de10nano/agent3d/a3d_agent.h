@@ -100,6 +100,8 @@ typedef struct a3d_backend
     uint32_t color_le;
     uint32_t (*units)(void);                    /* raster units (HELLO's caps): 0 for the CPU backends   */
     uint32_t (*orders)(void);
+    uint32_t (*zskip_ok)(void);
+    void (*zskip)(uint32_t fence);
 } a3d_backend;
 #define A3D_ORD_LE      1u
 #define A3D_ORD_BE      2u
@@ -122,6 +124,8 @@ uint32_t a3d_chunks_held(void);
 extern uint32_t a3d_fab_fe_force;
 extern uint32_t a3d_fab_c32_off;
 uint32_t a3d_fab_c32(void);
+extern uint32_t a3d_fab_zskip_off;
+uint32_t a3d_fab_zskip_dropped(void);   /* the depth COMMITs the GPU dropped since its reset (0 without ZSKIP) */
 typedef struct a3d_soft_tu
 {
     const uint8_t *base;        /* the texture's block (level 0 first, little-endian texels) */
@@ -237,6 +241,9 @@ typedef struct a3d_stats_t
     uint32_t priv_guard_waits;  /* a set or a fill for one target waited for another target's present          */
     uint32_t display_waits;     /* a set waited for a deferred flip away from its target (a3d_display_guard)    */
     uint32_t fab_c32_sets;      /* sets the GPU rendered with CTRL.C32: a 32-bit target in place (core r33+)     */
+    uint32_t zs_cond;           /* depth COMMITs a frame's last set marked conditional                            */
+    uint32_t zs_sets;           /* sets named in the GPU's ZSKIP: the next frame cleared depth before reading it  */
+    uint32_t zs_disarms;        /* armed sets whose depth was read after all (a LOAD, a Z span): written out      */
 } a3d_stats_t;
 #define A3D_STATS_M1A_BYTES     104u
 extern a3d_stats_t a3d_cnt;
@@ -358,6 +365,7 @@ struct a3d_ctx
     uint32_t fog_key[6];            /* mode, start, end, density bits, the w scale exponent, valid    */
     uint32_t fog_lut[RIX_FOG_LUT_WORDS];
     uint32_t clear_color, clear_depth;
+    uint32_t zs_fence, zs_depth;
 #ifdef A3D_PIPE
     const uint8_t *last_frame_priv;
     uint32_t pipe_fence;
@@ -367,6 +375,14 @@ struct a3d_ctx
 #endif
 };
 typedef struct a3d_ctx a3d_ctx;
+static inline void a3d_zs_disarm(a3d_ctx *c)
+{
+    if (c->zs_fence)
+    {
+        c->zs_fence = 0;
+        a3d_cnt.zs_disarms++;
+    }
+}
 
 /* the pass: the one list set being binned (it belongs to one context and one target at a time) */
 #define A3D_BT_HEADER   1u          /* band header emitted                                            */
@@ -402,6 +418,7 @@ void a3d_fbstate_begin(a3d_ctx *c);
 void a3d_fbstate_end(a3d_ctx *c);
 void a3d_band_prepare(a3d_ctx *c, uint32_t band, uint32_t need_color, uint32_t need_depth,
                       uint32_t clearing_color, uint32_t clearing_depth);
+void a3d_zs_dead(a3d_ctx *c, uint32_t any);
 /* make room before binning: 1 = room for a triangle in every band; 0 = submitted (cut) first */
 int a3d_room(a3d_ctx *c);
 /* submit c's open pass (if any); returns its fence (or the last one).  why = A3D_SUB_* */

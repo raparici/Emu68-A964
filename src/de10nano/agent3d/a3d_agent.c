@@ -210,6 +210,7 @@ static void a3d_buffers_free(a3d_ctx *c)
     a3d_pbuf_free_all(c);
     c->tgt.priv = 0;
     c->tgt.priv_phys = 0;
+    a3d_zs_dead(c, 1u);
     if (c->depth)
         a3d_pool_free(c->depth);
     c->depth = 0;
@@ -245,6 +246,7 @@ static int32_t a3d_target_bind(a3d_ctx *c)
         c->tgt = t;                         /* same bitmap: keep the buffers */
         return W3D_SUCCESS;
     }
+    a3d_zs_dead(c, 1u);
 #ifdef A3D_PIPE
     if (c->pipe_via)
     {
@@ -273,6 +275,7 @@ static int32_t a3d_target_bind(a3d_ctx *c)
     {
         a3d_pbuf_pick(c, &t);
         c->tgt = t;
+        a3d_zs_dead(c, 1u);
         c->depth_band_valid = 0;
         c->priv_stale = t.direct ? 0u : ~(uint64_t)0;
         a3d_cnt.tgt_kept++;
@@ -902,6 +905,20 @@ void a3d_fbstate_end(a3d_ctx *c)
         a3d_reg(c, RIX_REG_FRAGMENT_PIPELINE, g_fbs_fp);
 }
 
+A3D_B117_TEXT void a3d_zs_dead(a3d_ctx *c, uint32_t any)
+{
+    if (c->zs_fence == 0)
+        return;
+    if (!any && c->zs_depth != c->depth_phys)
+        return;                             /* another buffer cleared: this one may still be LOADed */
+    if (g_be->zskip)
+    {
+        g_be->zskip(c->zs_fence);
+        a3d_cnt.zs_sets++;
+    }
+    c->zs_fence = 0;
+}
+
 void a3d_band_prepare(a3d_ctx *c, uint32_t band, uint32_t need_color, uint32_t need_depth,
                       uint32_t clearing_color, uint32_t clearing_depth)
 {
@@ -944,6 +961,7 @@ void a3d_band_prepare(a3d_ctx *c, uint32_t band, uint32_t need_color, uint32_t n
             {
                 a3d_bin_band_fb(&a3d_B, band, RIX_FB_LOAD | RIX_FB_DEPTH);
                 a3d_cnt.depth_loads++;
+                a3d_zs_disarm(c);
             }
             else
                 a3d_bin_band_fb(&a3d_B, band, RIX_FB_MEMSET | RIX_FB_DEPTH);   /* CLEAR_DEPTH: far */
@@ -1039,6 +1057,8 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
         a3d_display_guard(&c->tgt, a3d_P.fence, 1u);
     a3d_plat_present_begin();
     uint64_t committed = 0;
+    const uint32_t zcond = (why == A3D_SUB_FRAME) && c->depth && g_be->zskip_ok && g_be->zskip && g_be->zskip_ok();
+    uint32_t zarm = 0;
     a3d_fbstate_begin(c);
     for (uint32_t i = 0; i < a3d_B.bands; i++)
     {
@@ -1047,9 +1067,11 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
             continue;
         if ((f & A3D_BT_ZDIRTY) && c->depth)
         {
-            a3d_bin_band_fb(&a3d_B, i, RIX_FB_COMMIT | RIX_FB_DEPTH);
+            a3d_bin_band_fb(&a3d_B, i, RIX_FB_COMMIT | RIX_FB_DEPTH | (zcond ? A3D_FB_ZCOND : 0u));
             c->depth_band_valid |= (uint64_t)1 << i;
             a3d_cnt.depth_commits++;
+            zarm = zcond;
+            a3d_cnt.zs_cond += zcond;
         }
         if (f & A3D_BT_CDIRTY)
         {
@@ -1060,6 +1082,11 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
     a3d_fbstate_end(c);
     if (a3d_bin_overflowed(&a3d_B))
         a3d_cnt.list_errors++;            /* a command was lost: a bug (a3d_room() should prevent it) */
+    if (zarm)
+    {
+        c->zs_fence = a3d_P.fence;
+        c->zs_depth = c->depth_phys;
+    }
     const uint32_t fence = a3d_P.fence;
     const uint32_t area = fence & 1u;
     if (g_area_fence[area] && g_be->completed() < g_area_fence[area])
@@ -1710,7 +1737,7 @@ static int32_t a3d_ctx_destroy(a3d_ctx *c)
     return W3D_SUCCESS;
 }
 
-int a3d_init(uint32_t backend)
+A3D_B117_TEXT int a3d_init(uint32_t backend)
 {
     for (uint32_t i = 0; i < A3D_MAX_CTX; i++)
         for (uint32_t s = 0; s < A3D_PROT_SLOTS; s++)

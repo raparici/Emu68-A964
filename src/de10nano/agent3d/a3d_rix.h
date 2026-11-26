@@ -60,6 +60,8 @@
 #define RIX_FB_SIZE_SHIFT   8
 #define RIX_FB_SIZE_MASK    0xFFFFFu
 #define RIX_FB_SIZE_ALIGN   4096u           /* the library rounds sizes up to its texture page (pixels) */
+#define RIX_FB_ZCOND_WORD   (1u << 27)
+#define A3D_FB_ZCOND        0x100u          /* a3d_bin_band_fb's flag for it (not a RasterIX flag: above bits 7:0) */
 
 #define RIX_FOG_LUT_WORDS   64u
 #define RIX_TEX_TMU_SHIFT   19

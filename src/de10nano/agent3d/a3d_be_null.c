@@ -71,10 +71,12 @@ static uint32_t a3d_null_orders(void)
     return A3D_ORD_BE;          /* as SOFT, so a target binds alike */
 }
 
-const a3d_backend a3d_be_null = {
+A3D_B117_HOLE(a3d_be_null_hole, ".rodata");
+A3D_B117_RODATA const a3d_backend a3d_be_null = {
     "NULL", A3D_BE_NULL, a3d_null_submit, a3d_null_progress, a3d_null_completed, a3d_null_reset,
     1u,     /* async: every submission is complete when submit returns */
     0u,     /* its colour order does not matter (it draws nothing): the SOFT one, so a target binds alike */
     a3d_null_units,
-    a3d_null_orders
+    a3d_null_orders,
+    0, 0
 };

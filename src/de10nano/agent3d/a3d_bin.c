@@ -543,5 +543,8 @@ void a3d_bin_band_fb(a3d_binner *b, uint32_t band, uint32_t fb_flags)
     if (band >= b->bands)
         return;
     a3d_flush(b, band);
-    a3d_add(b, band, rix_fb_word_exact(fb_flags, a3d_bin_band_rows(b, band) * b->res_x), 0, 0);
+    uint32_t w = rix_fb_word_exact(fb_flags, a3d_bin_band_rows(b, band) * b->res_x);
+    if ((fb_flags & A3D_FB_ZCOND) && (fb_flags & (RIX_FB_COMMIT | RIX_FB_DEPTH | RIX_FB_COLOR)) == (RIX_FB_COMMIT | RIX_FB_DEPTH))
+        w |= RIX_FB_ZCOND_WORD;
+    a3d_add(b, band, w, 0, 0);
 }

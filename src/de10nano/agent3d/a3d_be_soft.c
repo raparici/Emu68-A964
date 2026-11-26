@@ -728,7 +728,7 @@ static uint32_t a3d_soft_completed(void)
     return g_soft_done;
 }
 
-static void a3d_soft_reset(void)
+A3D_B117_TEXT static void a3d_soft_reset(void)
 {
     memset(g_job, 0, sizeof(g_job));
     g_soft_done = 0;
@@ -749,18 +749,22 @@ A3D_TAIL_TEXT static uint32_t a3d_softle_orders(void)
     return A3D_ORD_LE;
 }
 
-const a3d_backend a3d_be_soft = {
+A3D_B117_HOLE(a3d_be_soft_hole, ".rodata");
+A3D_B117_RODATA const a3d_backend a3d_be_soft = {
     "SOFT", A3D_BE_SOFT, a3d_soft_submit, a3d_soft_progress, a3d_soft_completed, a3d_soft_reset,
     0u,     /* not async: core #1 renders every submission (a wait renders it in bounded slices) */
     0u,     /* colour big-endian: the Amiga's RGB565 (W3D_FMT_R5G6B5) is rendered in place */
     a3d_soft_units,
-    a3d_soft_orders
+    a3d_soft_orders,
+    0, 0
 };
 
-A3D_TAIL_RODATA const a3d_backend a3d_be_softle = {
+A3D_B117_HOLE(a3d_be_softle_hole, ".a3d_tail_rodata");
+A3D_B117_RODATA const a3d_backend a3d_be_softle = {
     "SOFT-LE", A3D_BE_SOFT, a3d_soft_submit, a3d_soft_progress, a3d_soft_completed, a3d_soft_reset,
     0u,     /* not async */
     1u,
     a3d_soft_units,
-    a3d_softle_orders
+    a3d_softle_orders,
+    0, 0
 };
