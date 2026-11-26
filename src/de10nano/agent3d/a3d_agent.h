@@ -361,6 +361,9 @@ struct a3d_ctx
 #ifdef A3D_PIPE
     const uint8_t *last_frame_priv;
     uint32_t pipe_fence;
+    uint32_t last_frame_guest;      /* the first row of the target the last frame ended on (0: none yet)       */
+    uint32_t pipe_via;              /* this frame renders the (natively direct) target through c->tgt.priv      */
+    uint32_t pipe_bound;            /* the last FlushFrame waited for the GPU (the guard or the throttle)       */
 #endif
 };
 typedef struct a3d_ctx a3d_ctx;
@@ -471,8 +474,14 @@ typedef struct a3d_pipe_stats
     uint64_t guard_ticks;
     uint32_t throttle_waits;    /* FlushFrames that waited, after their kick, for the previous frame's present        */
     uint64_t throttle_ticks;    /* ... a3d_plat_cycles() ticks in them (the GPU's previous frame + its present)        */
+    uint32_t via_frames;        /* frames of a DIRECT target rendered through a private buffer (the last one owed)    */
+    uint32_t via_refused;       /* ... that wanted one and found none free (the pool's reserve): in place, the guard   */
+    uint32_t via_touches;       /* a fault / an RTG op finished a via frame's work: its next LOAD refills the bitmap */
+    uint32_t gate_clamps;       /* polls inside the RTG queue's gate that held later presents back (a3d_poll)        */
 } a3d_pipe_stats_t;
 extern a3d_pipe_stats_t a3d_pipecnt;
+extern uint32_t a3d_pipe_direct;
+a3d_pbuf *a3d_pbuf_via(a3d_ctx *c);
 #endif
 void a3d_poll_quick(void);                               /* a poll that found nothing completed               */
 void a3d_poll_noted(void);                               /* a full poll wrote every context's PENDING word    */

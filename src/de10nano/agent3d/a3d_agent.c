@@ -19,6 +19,8 @@ a3d_ctx a3d_ctxs[A3D_MAX_CTX];
 #ifdef A3D_PIPE
 uint32_t a3d_pipe_on;
 a3d_pipe_stats_t a3d_pipecnt;
+uint32_t a3d_pipe_direct;
+static uint32_t g_poll_limit;
 #endif
 
 static const a3d_backend *g_be;
@@ -243,6 +245,16 @@ static int32_t a3d_target_bind(a3d_ctx *c)
         c->tgt = t;                         /* same bitmap: keep the buffers */
         return W3D_SUCCESS;
     }
+#ifdef A3D_PIPE
+    if (c->pipe_via)
+    {
+        a3d_drain_to(c->fence_sub);
+        c->pipe_via = 0;
+        c->tgt.direct = 1;
+        c->tgt.priv = 0;
+        c->tgt.priv_phys = 0;
+    }
+#endif
     const int keep = c->tgt_valid && c->depth && t.width == c->tgt.width && t.height == c->tgt.height
                      && t.bw == c->tgt.bw && t.direct == c->tgt.direct && (t.direct || c->tgt.priv);
     if (c->lazy || c->prot_cur)
@@ -718,11 +730,68 @@ static void a3d_present_run_inner(const a3d_present *pr)
 }
 
 #ifdef A3D_PIPE
+
+static void a3d_pipe_via_open(a3d_ctx *c)
+{
+    c->pipe_via = 0;
+    if (!c->tgt.direct)
+        return;                             /* a private target: the pipeline's rename (a3d_pipe_frame_open) */
+    c->tgt.priv = 0;                        /* (a target rebound in place keeps no private buffer of its own) */
+    c->tgt.priv_phys = 0;
+    c->priv_stale = 0;                      /* (in place: the bitmap is the picture) */
+    if (!a3d_pipe_on || !a3d_pipe_direct || c->last_frame_fence <= g_done_polled || c->last_frame_guest != c->tgt.guest)
+        return;
+    if (a3d_pipe_direct == 1u && (!g_be->async || !c->pipe_bound))
+        return;
+    a3d_pbuf *b = a3d_pbuf_via(c);
+    if (b == 0)
+    {
+        a3d_pipecnt.via_refused++;
+        return;
+    }
+    c->tgt.priv = b->va;
+    c->tgt.priv_phys = b->phys;
+    c->tgt.direct = 0;
+    c->tgt.color_be = 0;
+    c->priv_stale = ~(uint64_t)0;           /* the buffer holds an older frame: a LOADed band fills from the bitmap */
+    c->pipe_via = 1;
+    a3d_pipecnt.via_frames++;
+}
+
+static void a3d_pipe_via_keep(a3d_ctx *c)
+{
+    if (c->pipe_via)
+    {
+        c->tgt.direct = 0;                  /* (c->tgt.priv: the frame's buffer, kept by the bind) */
+        c->tgt.color_be = 0;
+    }
+    else if (c->tgt.direct)
+    {
+        c->tgt.priv = 0;
+        c->tgt.priv_phys = 0;
+    }
+}
+
+static void a3d_pipe_via_touched(a3d_ctx *c)
+{
+    if (!c->pipe_via)
+        return;
+    a3d_pbuf *b = a3d_pbuf_cur(c);
+    if (b)
+        b->refill = c->fence_sub;
+    c->priv_stale = ~(uint64_t)0;
+    a3d_pipecnt.via_touches++;
+}
+
 static void a3d_pipe_frame_open(a3d_ctx *c)
 {
     if (c->frame_passes)
+    {
+        a3d_pipe_via_keep(c);
         return;                             /* not the frame's first pass: its buffer is chosen */
+    }
     c->pipe_fence = 0;
+    a3d_pipe_via_open(c);
     if (!a3d_pipe_on || c->tgt.direct || c->tgt.priv == 0)
         return;
     a3d_pbuf *b = a3d_pbuf_cur(c);
@@ -737,14 +806,19 @@ static void a3d_pipe_frame_open(a3d_ctx *c)
 static uint32_t a3d_pipe_frame_submit(a3d_ctx *c)
 {
     const uint32_t prev = c->last_frame_fence;
+    const uint32_t gw0 = a3d_pipecnt.guard_waits;
     const uint32_t f = a3d_submit(c, A3D_SUB_FRAME);
+    uint32_t waited = a3d_pipecnt.guard_waits != gw0;
     if (a3d_pipe_on && c->last_frame_fence != prev && prev > g_done_polled)
     {
         const uint32_t t0 = a3d_plat_cycles();
         a3d_drain_to(prev);
         a3d_pipecnt.throttle_waits++;
         a3d_pipecnt.throttle_ticks += a3d_plat_cycles() - t0;
+        waited = 1;
     }
+    if (c->last_frame_fence != prev)
+        c->pipe_bound = waited;
     return f;
 }
 #define A3D_FRAME_SUBMIT(c) a3d_pipe_frame_submit(c)
@@ -775,7 +849,6 @@ int a3d_pass_ensure(a3d_ctx *c)
         return e;
     if (!a3d_bin_geometry_c11(&a3d_B, c->tgt.bw, c->tgt.height, g_be->id == A3D_BE_FABRIC))
         return W3D_UNSUPPORTEDFMT;
-    a3d_B.color_bpp = c->tgt.color32 ? 4u : 2u;
 #ifdef A3D_PIPE
     a3d_pipe_frame_open(c);
 #endif
@@ -836,6 +909,7 @@ void a3d_band_prepare(a3d_ctx *c, uint32_t band, uint32_t need_color, uint32_t n
     a3d_P.work = 1;
     if (!(f & A3D_BT_HEADER))
     {
+        a3d_B.color_bpp = (c->tgt.direct && c->tgt.color32) ? 4u : 2u;
         a3d_bin_band_header(&a3d_B, band, c->tgt.direct ? c->tgt.phys : c->tgt.priv_phys, c->depth_phys);
         f |= A3D_BT_HEADER;
     }
@@ -851,6 +925,10 @@ void a3d_band_prepare(a3d_ctx *c, uint32_t band, uint32_t need_color, uint32_t n
             if (c->priv_stale & bit)
             {
                 a3d_priv_guard(c, 1u);
+#ifdef A3D_PIPE
+                if (c->pipe_via)
+                    a3d_plat_present_begin();   /*   RTG ops that may run (a3d_submit_inner): the fill reads it after them */
+#endif
                 a3d_priv_fill_rows(&c->tgt, band * a3d_B.band_lines, (band + 1u) * a3d_B.band_lines);
             }
             a3d_bin_band_fb(&a3d_B, band, RIX_FB_LOAD | RIX_FB_COLOR);
@@ -1099,11 +1177,16 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
         c->last_frame_fence = fence;
 #ifdef A3D_PIPE
         c->last_frame_priv = c->tgt.direct ? 0 : c->tgt.priv;
+        c->last_frame_guest = c->tgt.guest;
 #endif
     }
     g_fence = fence;
     g_area_fence[area] = fence;
     c->fence_sub = fence;
+#ifdef A3D_PIPE
+    if (why == A3D_SUB_WAIT || why == A3D_SUB_TOUCH)
+        a3d_pipe_via_touched(c);
+#endif
     a3d_cnt.passes++;
     a3d_priv_put(c, A3D_P_FENCE_SUB, fence);
     a3d_priv_put(c, A3D_P_PENDING, c->fence_sub > c->fence_done ? 1u : 0u);
@@ -1113,7 +1196,16 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
 /* completions: fences, deferred texture frees, presents of private targets */
 static void a3d_poll(void)
 {
+#ifdef A3D_PIPE
+    uint32_t done = g_be->completed();
+    if (g_poll_limit && done > g_poll_limit)
+    {
+        done = g_poll_limit;
+        a3d_pipecnt.gate_clamps++;
+    }
+#else
     const uint32_t done = g_be->completed();
+#endif
     if (done == g_done_polled && !a3d_poll_dirty && !a3d_state_full_on)
     {
         a3d_poll_quick();
@@ -1373,6 +1465,10 @@ static void a3d_finish(a3d_ctx *c)
 {
     if (a3d_open_work(c))
         a3d_submit(c, A3D_SUB_TOUCH);
+#ifdef A3D_PIPE
+    else
+        a3d_pipe_via_touched(c);
+#endif
     a3d_drain_to(c->fence_sub);
     a3d_promise_kept(c);
 }
@@ -1458,9 +1554,17 @@ uint32_t a3d_fence_try(uint32_t fence)
 {
     if (!g_ready || g_done_polled >= fence)
         return 1;
+#ifdef A3D_PIPE
+    const uint32_t lim0 = g_poll_limit;
+    if (a3d_pipe_on)
+        g_poll_limit = fence;
+#endif
     a3d_fence_kick(fence);
     g_be->progress(g_be->async ? 1u : a3d_wait_budget);
     a3d_poll();                             /* presents what completed -- g_done_polled */
+#ifdef A3D_PIPE
+    g_poll_limit = lim0;
+#endif
     a3d_prot_sync();                        /* promises whose work is presented are kept */
     const uint32_t r = g_done_polled >= fence;
     if (!r)
@@ -1472,8 +1576,16 @@ void a3d_fence_wait(uint32_t fence)
 {
     if (!g_ready || g_done_polled >= fence)
         return;
+#ifdef A3D_PIPE
+    const uint32_t lim0 = g_poll_limit;
+    if (a3d_pipe_on)
+        g_poll_limit = fence;
+#endif
     a3d_fence_kick(fence);
     a3d_drain_to(fence);                    /* the GPU, then a poll: the presents through `fence` run */
+#ifdef A3D_PIPE
+    g_poll_limit = lim0;
+#endif
     a3d_prot_sync();
 }
 
@@ -1563,6 +1675,10 @@ static int32_t a3d_ctx_create(uint32_t a0)
 
 void a3d_drain_to(uint32_t fence)
 {
+#ifdef A3D_PIPE
+    if (g_poll_limit && fence > g_poll_limit)
+        g_poll_limit = fence;
+#endif
     while (g_be->completed() < fence)
         g_be->progress(0xFFFFFFFFu);
     a3d_poll();
