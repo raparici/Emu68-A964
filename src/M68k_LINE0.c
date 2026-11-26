@@ -10,6 +10,7 @@
 
 #include "support.h"
 #include "M68k.h"
+#include "guest_mmu.h"
 #include "RegisterAllocator.h"
 
 uint32_t *EMIT_CMPI(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr)
@@ -3230,16 +3231,32 @@ uint32_t *EMIT_MOVES(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr)
             reg = tmpreg;
         }
 
+#ifdef EMU68_GUEST_MMU
+        ptr = gmmu_xl_emit_moves(ptr, 1, 0);
+#endif
         ptr = EMIT_StoreToEffectiveAddress(ptr, size, &reg, opcode & 0x3f, *m68k_ptr, &ext_count);
+#ifdef EMU68_GUEST_MMU
+        ptr = gmmu_xl_emit_moves(ptr, 1, 1);
+#endif
     }
     // Transfer from EA to Register
     else {
         RA_SetDirtyM68kRegister(&ptr, opcode2 >> 12);
-        if (size == 4)
+#ifdef EMU68_GUEST_MMU
+        ptr = gmmu_xl_emit_moves(ptr, 0, 0);
+#endif
+        if (size == 4) {
             ptr = EMIT_LoadFromEffectiveAddress(ptr, size, &reg, opcode & 0x3f, *m68k_ptr, &ext_count, 0, NULL);
+#ifdef EMU68_GUEST_MMU
+            ptr = gmmu_xl_emit_moves(ptr, 0, 1);
+#endif
+        }
         else {
             uint8_t tmpreg = 0xff;
             ptr = EMIT_LoadFromEffectiveAddress(ptr, size, &tmpreg, opcode & 0x3f, *m68k_ptr, &ext_count, 0, NULL);
+#ifdef EMU68_GUEST_MMU
+            ptr = gmmu_xl_emit_moves(ptr, 0, 1);
+#endif
 
             if (opcode2 & 0x8000) {
                 switch (size)

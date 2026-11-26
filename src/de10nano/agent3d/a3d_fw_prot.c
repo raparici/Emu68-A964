@@ -13,6 +13,9 @@
 #include "a3d_fw_prot.h"
 
 extern uint32_t mmu_table[4096];
+#ifdef EMU68_GUEST_MMU
+void gmmu_boot_changed(void);       /* src/armhf/guest_mmu.c (its header pulls the m68k state in: not under -mgeneral-regs-only) */
+#endif
 
 #define AP_KEYS3D       A3D_FW_PROT_KEYS
 #define AP_QKEYS        A3D_FW_PROT_QKEYS
@@ -93,6 +96,10 @@ A3D_VFP_RESTORE
 /* ---- kernel statics: VA <-> PA (one delta, published in TTBR0: zz9000_board.c's zz_kva_to_pa) ---- */
 static uint32_t ap_delta(void)
 {
+#ifdef EMU68_GUEST_MMU
+    extern uintptr_t mmu_virt2phys(uintptr_t addr);
+    return (uint32_t)mmu_virt2phys((uintptr_t)mmu_table) - (uint32_t)(uintptr_t)mmu_table;
+#endif
     uint32_t ttbr0;
     asm volatile("mrc p15,0,%0,c2,c0,0" : "=r"(ttbr0));
     return (ttbr0 & 0xFFFFC000u) - (uint32_t)(uintptr_t)mmu_table;
@@ -295,6 +302,10 @@ static int ap_apply(void)
         asm volatile("dsb; isb" ::: "memory");
         g_ap_tlbpages += tlb_n;
     }
+#ifdef EMU68_GUEST_MMU
+    if (l1_changed || tlb_n)
+        gmmu_boot_changed();
+#endif
     g_ap_pages = pages;
     g_a3d_prot_on = pages != 0;
     return ok;

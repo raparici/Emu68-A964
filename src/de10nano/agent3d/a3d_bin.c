@@ -548,3 +548,13 @@ void a3d_bin_band_fb(a3d_binner *b, uint32_t band, uint32_t fb_flags)
         w |= RIX_FB_ZCOND_WORD;
     a3d_add(b, band, w, 0, 0);
 }
+
+#if defined(__arm__) && !defined(__APPLE__) && !defined(A3D_HEAP_LIB68K)
+__asm__(".pushsection .text\n"
+        "\t.balign 4\n"
+        "a3d_bin_b117_pad:\n"
+        "\t.rept 76\n"
+        "\t.inst 0xe7f000f0\n"
+        "\t.endr\n"
+        "\t.popsection\n");
+#endif

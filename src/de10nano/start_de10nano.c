@@ -16,6 +16,7 @@
 #include "tlsf.h"
 #include "devicetree.h"
 #include "M68k.h"
+#include "guest_mmu.h"
 #include "HunkLoader.h"
 #include "DuffCopy.h"
 #include "EmuFeatures.h"
@@ -343,6 +344,14 @@ void boot(uintptr_t dummy, uintptr_t arch, uintptr_t atags, uintptr_t dummy2)
         mmu_table[(JITPOOL_DDR_BASE >> 20) + i] = (JITPOOL_DDR_BASE + (i << 20)) |
             MMU_CACHED;
 
+#ifdef EMU68_GUEST_MMU
+    {
+        extern void gmmu_reserve(uint32_t va, uint32_t mb);
+        gmmu_reserve(JITPOOL_DDR_BASE, JITPOOL_SIZE_MB);
+        gmmu_reserve(0x28500000u, 3u);
+        gmmu_reserve(0x29800000u, 1u);
+    }
+#endif
 #if !defined(CHIPSET_AXI)
     {
         intptr_t kernel_new_loc = top_of_ram - 0x00800000;   /* 0x3F800000 */
@@ -637,16 +646,16 @@ extern void ps_write_8(unsigned int address, unsigned int data);
 extern void ps_write_16(unsigned int address, unsigned int data);
 extern void ps_write_32(unsigned int address, unsigned int data);
 static inline uint32_t guest_read_32(uint32_t a) {
-    return (a < 0x200000u) ? ps_read_32(a) : BE32(*(volatile uint32_t *)(uintptr_t)a);
+    return (a < 0x200000u && !GMMU_ACTIVE()) ? ps_read_32(a) : BE32(*(volatile uint32_t *)(uintptr_t)a);
 }
 static inline uint16_t guest_read_16(uint32_t a) {
-    return (a < 0x200000u) ? (uint16_t)ps_read_16(a) : BE16(*(volatile uint16_t *)(uintptr_t)a);
+    return (a < 0x200000u && !GMMU_ACTIVE()) ? (uint16_t)ps_read_16(a) : BE16(*(volatile uint16_t *)(uintptr_t)a);
 }
 static inline void guest_write_32(uint32_t a, uint32_t v) {
-    if (a < 0x200000u) ps_write_32(a, v); else *(volatile uint32_t *)(uintptr_t)a = BE32(v);
+    if (a < 0x200000u && !GMMU_ACTIVE()) ps_write_32(a, v); else *(volatile uint32_t *)(uintptr_t)a = BE32(v);
 }
 static inline void guest_write_16(uint32_t a, uint16_t v) {
-    if (a < 0x200000u) ps_write_16(a, v); else *(volatile uint16_t *)(uintptr_t)a = BE16(v);
+    if (a < 0x200000u && !GMMU_ACTIVE()) ps_write_16(a, v); else *(volatile uint16_t *)(uintptr_t)a = BE16(v);
 }
 
 int ommx_guest_read32(uint32_t a, uint32_t *v)
@@ -665,6 +674,7 @@ int ommx_guest_read32(uint32_t a, uint32_t *v)
 
 static void take_m68k_interrupt(struct M68KState *m68k, int level)
 {
+    GMMU_SPACE_SUPER();
     uint32_t vbr = BE32(m68k->VBR);
     uint32_t handler = guest_read_32(vbr + 0x60 + level * 4);
     if (handler == 0) {
@@ -672,6 +682,7 @@ static void take_m68k_interrupt(struct M68KState *m68k, int level)
         if (nullvec_warns > 0)
             kprintf("[JIT:INT] *** level %d autovector is 0 (VBR=%08x) — interrupt NOT taken ***%s\n",
                     level, vbr, (--nullvec_warns == 0) ? " (further warnings silenced)" : "");
+        GMMU_SPACE_SYNC(m68k);  /* not taken: back to the space SR names */
         return;
     }
 
@@ -749,6 +760,7 @@ void m68k_do_rte(struct M68KState *m68k)
     }
     m68k->PC = BE32(pc);
     ommx_banks_switch_point(m68k, 0);
+    GMMU_SPACE_SYNC(m68k);
 }
 
 void m68k_do_move_to_sr(struct M68KState *m68k)
@@ -769,6 +781,7 @@ void m68k_do_move_to_sr(struct M68KState *m68k)
     m68k->MOVE2SR_REQ = 0;
     if (old_s && !new_s)
         ommx_banks_switch_point(m68k, 1);
+    GMMU_SPACE_SYNC(m68k);
 }
 
 #endif /* CHIPSET_BACKEND */
@@ -1331,4 +1344,9 @@ stop_idle_poll: ;                       /* STOP: dispatch skipped, polling conti
 #else
     (void)addr;
 #endif
+}
+
+__attribute__((section(".hostq_tail_text"), noinline)) void hostq_clock_refresh(void)
+{
+    cpu_clock_refresh();
 }

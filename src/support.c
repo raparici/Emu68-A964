@@ -548,6 +548,36 @@ void arm_dcache_invalidate(uintptr_t addr, uint32_t length)
 
 #else
 
+#if defined(EMU68_GUEST_MMU) && !defined(__aarch64__)
+extern volatile uint32_t g_gmmu_active;
+static inline int gmmu_va_unmapped(uintptr_t va)
+{
+        uint32_t par;
+        __asm__ __volatile__("mcr p15, 0, %1, c7, c8, 0\n\tisb\n\tmrc p15, 0, %0, c7, c4, 0" : "=r"(par) : "r"(va) : "memory");
+        return (int)(par & 1u);
+}
+static int gmmu_range_unmapped(uintptr_t addr, uintptr_t top)
+{
+        if (!g_gmmu_active || addr >= 0xC0000000u) return 0;
+        for (uintptr_t a = addr & ~(uintptr_t)4095; a < top; a += 4096)
+                if (gmmu_va_unmapped(a)) return 1;
+        return 0;
+}
+static void gmmu_l1d_clean_inval_all(void)
+{
+        uint32_t ccsidr;
+        __asm__ volatile("mcr p15, 2, %0, c0, c0, 0\n\tisb" :: "r"(0u) : "memory");
+        __asm__ volatile("mrc p15, 1, %0, c0, c0, 0" : "=r"(ccsidr));
+        const uint32_t ways = (ccsidr >> 3) & 0x3FFu, sets = (ccsidr >> 13) & 0x7FFFu;
+        const uint32_t la = ways ? (uint32_t)__builtin_clz(ways) : 0u, lb = (ccsidr & 7u) + 4u;
+        __asm__ volatile("dsb" ::: "memory");
+        for (uint32_t w = 0; w <= ways; w++)
+                for (uint32_t st = 0; st <= sets; st++)
+                        __asm__ volatile("mcr p15, 0, %0, c7, c14, 2" :: "r"((w << la) | (st << lb)) : "memory");
+        __asm__ volatile("dsb" ::: "memory");
+}
+uint32_t g_gmmu_cm_fallbacks;
+#endif
 void arm_flush_cache(uintptr_t addr, uint32_t length)
 {
         uintptr_t top = addr + length;
@@ -585,6 +615,19 @@ void arm_dcache_invalidate(uintptr_t addr, uint32_t length)
         }
         __asm__ __volatile__("mcr p15, 0, %0, c7, c10, 4"::"r"(addr));
 }
+
+#if defined(EMU68_GUEST_MMU) && !defined(__aarch64__)
+void arm_flush_cache_guest(uintptr_t addr, uint32_t length)
+{
+        if (gmmu_range_unmapped(addr, addr + length)) { g_gmmu_cm_fallbacks++; gmmu_l1d_clean_inval_all(); return; }
+        arm_flush_cache(addr, length);
+}
+void arm_dcache_invalidate_guest(uintptr_t addr, uint32_t length)
+{
+        if (gmmu_range_unmapped(addr, addr + length)) { g_gmmu_cm_fallbacks++; return; }
+        arm_dcache_invalidate(addr, length);
+}
+#endif
 
 #endif
 

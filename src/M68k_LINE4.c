@@ -13,6 +13,7 @@
 #include "support.h"
 #include "M68k.h"
 #include "RegisterAllocator.h"
+#include "guest_mmu.h"
 
 static inline uint32_t *emit_flags_nz_from_shifted(uint32_t *ptr, uint8_t reg, uint8_t shift)
 {
@@ -2515,7 +2516,11 @@ static uint32_t *EMIT_MOVEC(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr,
 #ifdef EMU68_CPU040
             case 0x003:
                 tmp = RA_AllocARMRegister(&ptr);
+#ifdef EMU68_GUEST_MMU
+                *ptr++ = _and_val(tmp, reg, g_gmmu_lever ? 0xC000 : 0x4000);
+#else
                 *ptr++ = _and_val(tmp, reg, 0x4000);
+#endif
                 *ptr++ = strh_offset(ctx, tmp, __builtin_offsetof(struct M68KState, TCR));
                 RA_FreeARMRegister(&ptr, tmp);
                 break;
@@ -2757,6 +2762,14 @@ static uint32_t *EMIT_MOVEC(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr,
         }
     }
 
+#ifdef EMU68_GUEST_MMU
+    if (dr && known && g_gmmu_lever &&
+        (crn == 0x003 || (crn >= 0x004 && crn <= 0x007) || crn == 0x806 || crn == 0x807))
+    {
+        ptr = EMIT_CtlReq(ptr, ctx, GMMU_REQ_CTL);
+        ends_unit = 1;
+    }
+#endif
     ptr = EMIT_AdvancePC(ptr, 4);       /* opcode + extension word */
 
     if (ends_unit)

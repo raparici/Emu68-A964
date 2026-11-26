@@ -17,6 +17,7 @@
 #include "lists.h"
 #include "tlsf.h"
 #include "config.h"
+#include "guest_mmu.h"
 #include "DuffCopy.h"
 #include "disasm.h"
 #include "jit_levers.h"
@@ -412,6 +413,11 @@ static inline uintptr_t M68K_Translate(uint16_t *m68kcodeptr)
     insn_count = 0;
     uint32_t *arm_code = temporary_arm_code;
     uint32_t *end = arm_code;
+#ifdef EMU68_GUEST_MMU
+    gmmu_xl_begin(arm_code, (uint32_t)temporary_arm_code_nominal);
+    end = gmmu_xl_emit_check(end);
+    const uintptr_t gmmu_chk_bytes = (uintptr_t)end - (uintptr_t)arm_code;
+#endif
 
     (void)prologue_size;
     (void)lr_is_saved;
@@ -530,6 +536,14 @@ static inline uintptr_t M68K_Translate(uint16_t *m68kcodeptr)
 #ifndef __aarch64__
         for (int r=0; r < 16; r++)
             local_state[insn_count].mls_RegMap[r] = RA_GetMappedARMRegister(r);
+#endif
+#ifdef EMU68_GUEST_MMU
+        int gmmu_xl = g_gmmu_active ? gmmu_xl_insn(m68kcodeptr, (uint32_t)(end - arm_code), insn_count) : GMMU_XL_GO;
+        if (gmmu_xl == GMMU_XL_STOP)
+            break;
+#endif
+#ifdef EMU68_GUEST_MMU
+        if (gmmu_xl == GMMU_XL_IFAULT) { end = gmmu_xl_emit_ifetch(end, m68kcodeptr); insn_consumed = 1; } else
 #endif
         end = EmitINSN(end, &m68kcodeptr, &insn_consumed);
         insn_count+=insn_consumed;
@@ -740,7 +754,12 @@ static inline uintptr_t M68K_Translate(uint16_t *m68kcodeptr)
             inner_loop = TRUE;
 #if defined(EMU68_INNER_LOOP) && defined(EMU68_BCC_INLINE) && !defined(__aarch64__)
             if (b104_copies == 1u)
-                b104_want = b104_unroll_want(insn_count, (uintptr_t)end - (uintptr_t)arm_code, 4u * prologue_size,
+                b104_want = b104_unroll_want(insn_count, (uintptr_t)end - (uintptr_t)arm_code,
+#ifdef EMU68_GUEST_MMU
+                                             4u * prologue_size + gmmu_chk_bytes,
+#else
+                                             4u * prologue_size,
+#endif
                                              b104_entry_clean && !b104_tail_dead
                                              && jit_backedge_allowed((uint32_t)b104_lo), b104_back_inside);
             if (b104_copies < b104_want && !soft_break) {
@@ -1032,6 +1051,28 @@ void M68K_InvalidateAllUnits(void)
     }
 }
 
+#ifdef EMU68_GUEST_MMU
+void M68K_DropUnitAt(uint16_t *pc)
+{
+    uintptr_t hash = (uintptr_t)pc;
+    hash = (hash ^ (hash >> 16)) & 0xffff;
+    struct M68KTranslationUnit *n;
+    ForeachNode(&ICache[hash], n)
+    {
+        if (((uintptr_t)n->mt_M68kAddress & ~(uintptr_t)1u) == (uintptr_t)pc)
+        {
+            REMOVE(&n->mt_LRUNode);
+            REMOVE(&n->mt_HashNode);
+            jit_evict_flush(n);
+            a1_tlsf_free(jit_tlsf, n);
+            __m68k_state->JIT_UNIT_COUNT--;
+            __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
+            return;
+        }
+    }
+}
+#endif
+
 /*
     Get M68K code unit from the instruction cache. Return NULL if code was not found and needs to be
     translated first.
@@ -1117,6 +1158,11 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
 #else
         uintptr_t unit_length = (line_length + 31 + sizeof(struct M68KTranslationUnit)) & ~31;
 #endif
+#ifdef EMU68_GUEST_MMU
+        uint32_t gmmu_tab_bytes = gmmu_xl_size();
+        if (gmmu_tab_bytes)
+            unit_length = (line_length + gmmu_tab_bytes + 31 + sizeof(struct M68KTranslationUnit)) & ~31;
+#endif
         do {
 #ifdef __aarch64__
             unit = tlsf_malloc_aligned(jit_tlsf, unit_length, 64);
@@ -1182,6 +1228,10 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
         unit->mt_EpilogueSize = epilogue_size;
         unit->mt_Conditionals = conditionals_count;
         DuffCopy(&unit->mt_ARMCode[0], temporary_arm_code, line_length/4);
+#ifdef EMU68_GUEST_MMU
+        unit->mt_LocalState = (struct M68KLocalState *)(gmmu_tab_bytes
+                            ? gmmu_xl_store((uint8_t *)&unit->mt_ARMCode[0] + ((line_length + 3u) & ~3u), unit) : NULL);
+#endif
 
         ADDHEAD(&LRU, &unit->mt_LRUNode);
         ADDHEAD(&ICache[hash], &unit->mt_HashNode);

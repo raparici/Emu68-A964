@@ -128,6 +128,15 @@ void kprintf_fb(const char * format, ...);
 void arm_flush_cache(uintptr_t addr, uint32_t length);
 void arm_icache_invalidate(uintptr_t addr, uint32_t length);
 void arm_dcache_invalidate(uintptr_t addr, uint32_t length);
+#if defined(EMU68_GUEST_MMU) && !defined(__aarch64__)
+void arm_flush_cache_guest(uintptr_t addr, uint32_t length);
+void arm_dcache_invalidate_guest(uintptr_t addr, uint32_t length);
+#define ARM_FLUSH_GUEST(a, l)  arm_flush_cache_guest((a), (l))
+#define ARM_DINVAL_GUEST(a, l) arm_dcache_invalidate_guest((a), (l))
+#else
+#define ARM_FLUSH_GUEST(a, l)  arm_flush_cache((a), (l))
+#define ARM_DINVAL_GUEST(a, l) arm_dcache_invalidate((a), (l))
+#endif
 void clear_entire_dcache();
 const char *remove_path(const char *in);
 size_t strlen(const char *c);

@@ -11,6 +11,7 @@
 #include "support.h"
 #include "M68k.h"
 #include "RegisterAllocator.h"
+#include "guest_mmu.h"
 #include "config.h"   /* CPUMODEL_* - the tri-state CPU model predicates */
 
 #ifdef EMU68_CPU040
@@ -5766,7 +5767,11 @@ uint32_t *EMIT_lineF(uint32_t *ptr, uint16_t **m68k_ptr, uint16_t *insn_consumed
     else if (CPUMODEL_HAS_040_REGS(CpuModel) &&
              ((opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548))
     {
-        if ((opcode & 0xffd8) == 0xf548)
+        if ((opcode & 0xffd8) == 0xf548
+#ifdef EMU68_GUEST_MMU
+            && !g_gmmu_lever
+#endif
+           )
         {
             uint8_t ctx = RA_GetCTX(&ptr);
             uint8_t tmp = RA_AllocARMRegister(&ptr);
@@ -5774,6 +5779,33 @@ uint32_t *EMIT_lineF(uint32_t *ptr, uint16_t **m68k_ptr, uint16_t *insn_consumed
             *ptr++ = str_offset(ctx, tmp, __builtin_offsetof(struct M68KState, MMUSR));
             RA_FreeARMRegister(&ptr, tmp);
         }
+#ifdef EMU68_GUEST_MMU
+        if (g_gmmu_lever && ((opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548))
+        {
+            uint8_t ctx = RA_GetCTX(&ptr);
+            uint8_t tmp = RA_AllocARMRegister(&ptr);
+            *ptr++ = ldr_offset(ctx, tmp, __builtin_offsetof(struct M68KState, CACR_REQ));
+            if ((opcode & 0xfff0) == 0xf510)          /* PFLUSHAN / PFLUSHA: the whole shadow */
+                *ptr++ = _orr_val(tmp, tmp, GMMU_REQ_PFLUSH);
+            else {
+                uint8_t t2 = RA_AllocARMRegister(&ptr);
+                *ptr++ = movw_immed_u16(t2, opcode);
+                *ptr++ = orr_reg(tmp, tmp, t2, LSL, 16);
+                *ptr++ = _orr_val(tmp, tmp, GMMU_REQ_OP);
+                RA_FreeARMRegister(&ptr, t2);
+            }
+            *ptr++ = str_offset(ctx, tmp, __builtin_offsetof(struct M68KState, CACR_REQ));
+            RA_FreeARMRegister(&ptr, tmp);
+            ptr = EMIT_AdvancePC(ptr, 2);
+            (*m68k_ptr)++;
+            *insn_consumed = 1;
+            *ptr++ = 0;
+            *ptr++ = 0;                       /* branch target (unused)               */
+            *ptr++ = INSN_TO_LE(0xfffffffe);  /* block epilogue: flush regs / SR / PC */
+            *ptr++ = INSN_TO_LE(0xffffffff);  /* hard block end                       */
+            return ptr;
+        }
+#endif
         ptr = EMIT_AdvancePC(ptr, 2);
         (*m68k_ptr)++;
         *insn_consumed = 1;
@@ -5781,6 +5813,29 @@ uint32_t *EMIT_lineF(uint32_t *ptr, uint16_t **m68k_ptr, uint16_t *insn_consumed
     else if (CPUMODEL_IS_060(CpuModel) &&
              ((opcode & 0xfff8) == 0xf588 || (opcode & 0xfff8) == 0xf5c8))
     {
+#ifdef EMU68_GUEST_MMU
+        if (g_gmmu_lever)
+        {
+            uint8_t ctx = RA_GetCTX(&ptr);
+            uint8_t tmp = RA_AllocARMRegister(&ptr);
+            uint8_t t2 = RA_AllocARMRegister(&ptr);
+            *ptr++ = ldr_offset(ctx, tmp, __builtin_offsetof(struct M68KState, CACR_REQ));
+            *ptr++ = movw_immed_u16(t2, opcode);
+            *ptr++ = orr_reg(tmp, tmp, t2, LSL, 16);
+            *ptr++ = _orr_val(tmp, tmp, GMMU_REQ_OP);
+            *ptr++ = str_offset(ctx, tmp, __builtin_offsetof(struct M68KState, CACR_REQ));
+            RA_FreeARMRegister(&ptr, t2);
+            RA_FreeARMRegister(&ptr, tmp);
+            ptr = EMIT_AdvancePC(ptr, 2);
+            (*m68k_ptr)++;
+            *insn_consumed = 1;
+            *ptr++ = 0;
+            *ptr++ = 0;
+            *ptr++ = INSN_TO_LE(0xfffffffe);
+            *ptr++ = INSN_TO_LE(0xffffffff);
+            return ptr;
+        }
+#endif
         ptr = EMIT_AdvancePC(ptr, 2);
         (*m68k_ptr)++;
         *insn_consumed = 1;

@@ -17,9 +17,9 @@ a3d_pass a3d_P;
 a3d_binner a3d_B;
 a3d_ctx a3d_ctxs[A3D_MAX_CTX];
 #ifdef A3D_PIPE
-uint32_t a3d_pipe_on;
-a3d_pipe_stats_t a3d_pipecnt;
-uint32_t a3d_pipe_direct;
+A3D_B117_BSS uint32_t a3d_pipe_on;
+A3D_B117_BSS a3d_pipe_stats_t a3d_pipecnt;
+A3D_B117_BSS uint32_t a3d_pipe_direct;
 static uint32_t g_poll_limit;
 #endif
 
@@ -734,7 +734,7 @@ static void a3d_present_run_inner(const a3d_present *pr)
 
 #ifdef A3D_PIPE
 
-static void a3d_pipe_via_open(a3d_ctx *c)
+A3D_B117_TEXT static void a3d_pipe_via_open(a3d_ctx *c)
 {
     c->pipe_via = 0;
     if (!c->tgt.direct)
@@ -761,7 +761,7 @@ static void a3d_pipe_via_open(a3d_ctx *c)
     a3d_pipecnt.via_frames++;
 }
 
-static void a3d_pipe_via_keep(a3d_ctx *c)
+A3D_B117_TEXT static void a3d_pipe_via_keep(a3d_ctx *c)
 {
     if (c->pipe_via)
     {
@@ -775,7 +775,7 @@ static void a3d_pipe_via_keep(a3d_ctx *c)
     }
 }
 
-static void a3d_pipe_via_touched(a3d_ctx *c)
+A3D_B117_TEXT static void a3d_pipe_via_touched(a3d_ctx *c)
 {
     if (!c->pipe_via)
         return;
@@ -786,7 +786,7 @@ static void a3d_pipe_via_touched(a3d_ctx *c)
     a3d_pipecnt.via_touches++;
 }
 
-static void a3d_pipe_frame_open(a3d_ctx *c)
+A3D_B117_TEXT static void a3d_pipe_frame_open(a3d_ctx *c)
 {
     if (c->frame_passes)
     {
@@ -806,7 +806,7 @@ static void a3d_pipe_frame_open(a3d_ctx *c)
         c->pipe_fence = b->fence;           /* (still the last frame's buffer: the guard takes last_frame_fence) */
 }
 
-static uint32_t a3d_pipe_frame_submit(a3d_ctx *c)
+A3D_B117_TEXT static uint32_t a3d_pipe_frame_submit(a3d_ctx *c)
 {
     const uint32_t prev = c->last_frame_fence;
     const uint32_t gw0 = a3d_pipecnt.guard_waits;
@@ -2098,3 +2098,14 @@ A3D_LATE_TEXT uint32_t a3d_state_hash(void)
     h = a3d_fnv(h, &s, sizeof(s));
     return a3d_fnv(h, (uint32_t[]){ a3d_tex_hash() }, 4);
 }
+
+#if defined(__arm__) && !defined(__APPLE__) && !defined(A3D_HEAP_LIB68K)
+#define A3D_AGENT_B117_PAD "5"
+__asm__(".pushsection .text\n"
+        "\t.balign 4\n"
+        "a3d_agent_b117_pad:\n"
+        "\t.rept " A3D_AGENT_B117_PAD "\n"
+        "\t.inst 0xe7f000f0\n"
+        "\t.endr\n"
+        "\t.popsection\n");
+#endif

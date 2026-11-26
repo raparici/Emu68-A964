@@ -134,7 +134,7 @@ void a3d_pbuf_pick(a3d_ctx *c, a3d_target *t)
 }
 
 #ifdef A3D_PIPE
-a3d_pbuf *a3d_pbuf_rename(a3d_ctx *c)
+A3D_B117_TEXT a3d_pbuf *a3d_pbuf_rename(a3d_ctx *c)
 {
     a3d_pbuf *P = g_pbuf[a3d_ctx_index(c)], *cur = a3d_pbuf_cur(c), *o = 0;
     if (cur == 0)
@@ -179,7 +179,7 @@ a3d_pbuf *a3d_pbuf_rename(a3d_ctx *c)
     return o;
 }
 
-a3d_pbuf *a3d_pbuf_via(a3d_ctx *c)
+A3D_B117_TEXT a3d_pbuf *a3d_pbuf_via(a3d_ctx *c)
 {
     a3d_pbuf *P = g_pbuf[a3d_ctx_index(c)], *b = 0;
     if (a3d_pbuf_shared_on)

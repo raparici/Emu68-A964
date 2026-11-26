@@ -56,6 +56,17 @@ static void map(struct ExpansionBoard *board)
 
         for (uint32_t i = 0; i < sizeof(fpresident_bin); i++)
             dst[i] = src[i];
+#ifdef EMU68_GUEST_MMU
+        {
+            extern volatile uint32_t g_gmmu_lever;
+            if (g_gmmu_lever)
+                for (uint32_t i = 0; i + 8u <= sizeof(fpresident_bin); i += 2u)
+                    if (dst[i] == 'F' && dst[i + 1] == 'P' && dst[i + 2] == 'R' && dst[i + 3] == 'F') {
+                        dst[i + 7] = 1u;    /* big-endian long: bit 0 */
+                        break;
+                    }
+        }
+#endif
         arm_flush_cache((uintptr_t)dst, sizeof(fpresident_bin));
 
         sum = rotadd_sum(src, sizeof(fpresident_bin));

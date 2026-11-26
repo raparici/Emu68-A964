@@ -424,3 +424,14 @@ A3D_B117_RODATA const a3d_backend a3d_be_fabric = {
     a3d_fab_zskip_ok,
     a3d_fab_zskip
 };
+
+#if defined(__arm__) && !defined(__APPLE__) && !defined(A3D_HEAP_LIB68K)
+#define A3D_BE_FABRIC_B117_PAD "50"
+__asm__(".pushsection .text\n"
+        "\t.balign 4\n"
+        "a3d_be_fabric_b117_pad:\n"
+        "\t.rept " A3D_BE_FABRIC_B117_PAD "\n"
+        "\t.inst 0xe7f000f0\n"
+        "\t.endr\n"
+        "\t.popsection\n");
+#endif

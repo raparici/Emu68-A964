@@ -21,8 +21,8 @@ SECTIONS
         *(.startup)
         PROVIDE(g_note_build_id = .);
         *(.note.gnu.build-id)
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .text)
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_mgl.c.obj *mgl_stage.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .text.*)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj *guest_mmu.c.obj *jit_gmmu_xl.c.obj) .text)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_mgl.c.obj *mgl_stage.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj *guest_mmu.c.obj *jit_gmmu_xl.c.obj) .text.*)
         *(.stub)
         *(.gnu.warning)
         *(.gnu.linkonce.t.*)
@@ -39,13 +39,13 @@ SECTIONS
         *(.r10_textend_rodata)
         __a3d_tr_start = .;
         *(.a3d_tr_text)
-        ASSERT(ALIGN(__a3d_tr_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.355: .a3d_tr_text crossed .rodata's page -- .rodata would move");
+        ASSERT(DEFINED(gmmu_reset) || ALIGN(__a3d_tr_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.355: .a3d_tr_text crossed .rodata's page -- .rodata would move (not checked in a -DEMU68_GUEST_MMU=ON image, whose hooks move everything anyway)");
     }
 
     .rodata ALIGN(0x1000) :
     {
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .rodata)
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_mgl.c.obj *mgl_stage.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .rodata.*)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj *guest_mmu.c.obj *jit_gmmu_xl.c.obj) .rodata)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_mgl.c.obj *mgl_stage.c.obj *a3d_r8.c.obj *zz_aprime.c.obj *zz_r9.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj *guest_mmu.c.obj *jit_gmmu_xl.c.obj) .rodata.*)
         *(.gnu.linkonce.r.*)
 
         . = ALIGN(32);
@@ -65,8 +65,8 @@ SECTIONS
     .data ALIGN(0x1000) :
     {
         *core.bin.o(.data)
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .data)
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .data.*)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj *guest_mmu.c.obj *jit_gmmu_xl.c.obj) .data)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *a3d_r8.c.obj *jit_r10c.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj *guest_mmu.c.obj *jit_gmmu_xl.c.obj) .data.*)
         *(.gnu.linkonce.d.*)
     }
 
@@ -164,6 +164,10 @@ SECTIONS
         *mgl_texds.c.obj(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
         *mgl_texgen.c.obj(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
         __mglc_end = .;
+        __hostq_start = .;
+        *(.hostq_tail_text)
+        *(.hostq_tail_data)
+        __hostq_end = .;
         __b117_start = .;
         *(.b117_tail_text)
         *(.b117_tail_rodata)
@@ -178,9 +182,13 @@ SECTIONS
         *(.l2c1_tail_text)
         *(.l2c1_tail_rodata)
         *(.l2c1_tail_data)
+        *(.zzline_tail_text)
+        *guest_mmu.c.obj(.text .text.* .rodata .rodata.* .data .data.*)
+        *jit_gmmu_xl.c.obj(.text .text.* .rodata .rodata.* .data .data.*)
     }
     ASSERT(__mglc_end <= __mglc_start + 0x4947C, "the GL core outgrew its slot (fw 0.9.352): raise it by 0x2000")
-    ASSERT(__b117_end <= __mglc_start + 0x4947C, "the GL core + the 3D engine's late functions outgrew the GL core's slot: raise it by 0x2000")
+    ASSERT(__hostq_end <= __mglc_start + 0x4947C, "the GL core + hostq.c outgrew the GL core's slot (fw 0.9.369): raise it by 0x2000")
+    ASSERT(__b117_end <= __mglc_start + 0x4947C, "the GL core + hostq.c + the 3D engine's late functions outgrew the GL core's slot (fw 0.9.371): raise it by 0x2000")
     . = ALIGN(0x1000);
 
     _end = . ;

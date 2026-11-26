@@ -122,6 +122,9 @@ static L2S void pool_remap(uint32_t attr)
         arm_flush_cache((uintptr_t)&L2_MMU[s_rng_pa[r] >> 20], s_rng_mb[r] * 4u);
     }
     tlb_bp_ic_inv();
+#if defined(EMU68_GUEST_MMU)
+    { extern void gmmu_boot_changed(void); gmmu_boot_changed(); }
+#endif
 }
 /* one PA operation over the whole scope; 0 = refused (busy) */
 static L2S uint32_t scope_op(uint32_t reg)
@@ -169,6 +172,7 @@ L2T L2S void l2c1_boot_invalidate(void)
     s_boot_inv_ok = (scope_op(L2C_INV_PA) == SCOPE_LINES);
 }
 
+void hostq_tick(void);
 void *__real_tlsf_init_with_memory(void *memory, uintptr_t size);
 L2S void *__wrap_tlsf_init_with_memory(void *memory, uintptr_t size)
 {
@@ -182,6 +186,7 @@ L2S int __wrap_jit_levers_host_tick(void)
     int r = __real_jit_levers_host_tick();
     if ((++s_tick & 1023u) == 0u)
         l2c1_poll();
+    hostq_tick();
     return r;
 }
 #endif

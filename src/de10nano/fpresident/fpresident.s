@@ -145,7 +145,7 @@ RomTag:
 	dc.l	ResId
 	dc.l	ResInit
 ResName:	dc.b	"bigmig.fpresident",0
-ResId:		dc.b	"bigmig.fpresident 1.9 (2026-11-22)",13,10,0
+ResId:		dc.b	"bigmig.fpresident 1.10 (2026-11-25)",13,10,0
 	cnop	0,2
 RomEnd:
 DiagCopyEnd:
@@ -378,6 +378,9 @@ InstallShims:
 	move.w	EXEC_AttnFlags(a6),d7
 	btst	#3,d7				; AFB_68040 -> install 68040.library
 	beq	.n40
+	move.l	(P_FLAGS-PayloadStart)(a4),d0
+	btst	#0,d0
+	bne	.n40
 	lea	(n_040-PayloadStart)(a4),a1	; name
 	lea	(id_040-PayloadStart)(a4),a3	; id string
 	bsr	AddShim
@@ -1070,6 +1073,9 @@ n_dbas:		dc.b	"mathieeedoubbas.library",0
 n_sbas:		dc.b	"mathieeesingbas.library",0
 n_mathffp:	dc.b	"mathffp.library",0
 n_mathtrans:	dc.b	"mathtrans.library",0
+	cnop	0,2
+P_FLAGSTAG:	dc.b	"FPRF"
+P_FLAGS:	dc.l	0
 n_040:		dc.b	"68040.library",0
 id_040:		dc.b	"68040.library 45.1 (BigMig benign shim; no FPSP)",0
 	cnop	0,4

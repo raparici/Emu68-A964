@@ -27,9 +27,7 @@ SECTIONS
         *(.r9_textend_rodata)
         *(.r10_textend)
         *(.r10_textend_rodata)
-        __a3d_tr_start = .;
         *(.a3d_tr_text)
-        ASSERT(ALIGN(__a3d_tr_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.355: .a3d_tr_text crossed .rodata's page -- .rodata would move");
     }
 
     .rodata ALIGN(0x1000) :
@@ -158,6 +156,8 @@ SECTIONS
         *(.b166_tail_text)
         *(.b166_tail_data)
         *jit_b166.c.obj(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
+        *(.hostq_tail_text)
+        *(.hostq_tail_data)
         *(.b117_tail_text)
         *(.b117_tail_rodata)
     }

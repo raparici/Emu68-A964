@@ -848,3 +848,24 @@ int RA_AllStateFlushed(void)
         return 0;
     return 1;
 }
+
+#ifdef EMU68_GUEST_MMU
+#include "guest_mmu.h"
+void RA_GmmuSnap(struct gmmu_frec *r)
+{
+    for (int i = 0; i < 16; i++)
+        r->map[i] = LRU_M68kRegisters[i].rs_ARMReg == 0xff ? 0xff
+                  : (uint8_t)(LRU_M68kRegisters[i].rs_ARMReg | (LRU_M68kRegisters[i].rs_Dirty ? 0x80 : 0));
+    r->fpd = 0;
+    for (int i = 0; i < 8; i++)
+        if (FPU_Reg_State[i] & FPU_DIRTY) r->fpd |= (uint8_t)(1u << i);
+    r->cc = (uint8_t)((got_CC ? 1u : 0u) | (got_CC && mod_CC ? 2u : 0u));
+    r->fpcr = reg_FPCR == 0xff ? 0xff : (uint8_t)(reg_FPCR | (mod_FPCR ? 0x80 : 0));
+    r->fpsr = reg_FPSR == 0xff ? 0xff : (uint8_t)(reg_FPSR | (mod_FPSR ? 0x80 : 0));
+    r->ommx = 0;
+#ifdef EMU68_OMMX
+    for (int i = 0; i < 16; i++)
+        if (OMMX_Reg_State[i] & OMMX_DIRTY) r->ommx |= (uint16_t)(1u << i);
+#endif
+}
+#endif

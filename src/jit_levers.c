@@ -16,6 +16,7 @@
 #include "amiga_memmap.h"   /* the FEAT_* wire layout */
 #include "lists.h"
 #include "jit_levers.h"
+#include "guest_mmu.h"
 #include "OMMX.h"
 
 #ifndef __aarch64__
@@ -368,6 +369,9 @@ int m68k_service_ctl_req(struct M68KState *m68k)
     int dropped = 0;
     if (rq & 1u) { m68k_do_cacr(m68k); dropped = 1; }
     if (rq & 2u) { if (m68k_do_jitctl(m68k)) dropped = 1; }
+#ifdef EMU68_GUEST_MMU
+    if (rq & (GMMU_REQ_CTL | GMMU_REQ_PFLUSH | GMMU_REQ_REFETCH | GMMU_REQ_OP | GMMU_REQ_SPACE)) { if (gmmu_service(m68k, rq)) dropped = 1; }
+#endif
     m68k->CACR_REQ = 0;
     return dropped;
 }
@@ -376,6 +380,17 @@ int jit_levers_apply_feats(uint32_t feats, int ok)
 {
     return jit_levers_apply_feats2(feats, 0u, ok);
 }
+#ifdef EMU68_GUEST_MMU
+int jit_gmmu_lever_apply(uint32_t feats2, int ok)
+{
+    uint32_t lv = (ok && (feats2 & FEAT2_GUEST_MMU)) ? 1u : 0u;
+    if (g_gmmu_lever == lv) return 0;
+    g_gmmu_lever = lv;
+    if (!lv && __m68k_state) gmmu_reset(__m68k_state);
+    g_jit_levers_dirty = 1;
+    return 1;
+}
+#endif
 int jit_levers_apply_feats2(uint32_t feats, uint32_t feats2, int ok)
 {
     int changed = 0;
@@ -393,6 +408,9 @@ int jit_levers_apply_feats2(uint32_t feats, uint32_t feats2, int ok)
         extern void a3d_fw_set_wait_mode(uint32_t exact);
         a3d_fw_set_wait_mode((ok && (feats2 & FEAT2_A3D_WAIT_EXACT)) ? 1u : 0u);
     }
+#endif
+#ifdef EMU68_GUEST_MMU
+    if (jit_gmmu_lever_apply(feats2, ok)) changed = 1;
 #endif
     {
         uint32_t lv = ok ? ((feats2 & FEAT2_LCNT_MASK) >> FEAT2_LCNT_SHIFT) : 0u;
@@ -461,6 +479,9 @@ void jit_levers_reset(struct M68KState *m68k)
     jl_temp_active = 0;                                       /* the base runs at cold boot / m68k reset; a real disable edge arms the temporary */
     jl_apply_effective();
     ommx_banks_reset(m68k);
+#ifdef EMU68_GUEST_MMU
+    gmmu_reset(m68k);
+#endif
     jit_levers_mirror(m68k);
     g_jit_levers_dirty = 1;
 }
@@ -506,6 +527,9 @@ void jit_levers_publish(void)
     uint32_t flags = (g_guest_override ? 1u : 0u)
                    | (jl_cache_on ? 0u : 2u)
                    | ((jl_temp_active && g_cacr_policy >= CACR_POLICY_VERIFY_DEPTH) ? 4u : 0u);
+#ifdef EMU68_GUEST_MMU
+    flags |= (g_gmmu_lever ? 8u : 0u) | (g_gmmu_active ? 16u : 0u);
+#endif
     rb[1] = w;
     rb[2] = flags;
     rb[3] = (eff_depth & 0x1FFu) | ((Options.M68K_CCR_SCAN_DEPTH & 0x1Fu) << 16);
@@ -583,6 +607,9 @@ int jit_levers_host_tick(void)
             g_jit_levers_dirty = 1;
         }
     }
+#ifdef EMU68_GUEST_MMU
+    gmmu_publish();
+#endif
     /* (c) the readback, whenever something changed */
     if (g_jit_levers_dirty) { g_jit_levers_dirty = 0; jit_levers_publish(); }
     return dropped;

@@ -19,6 +19,7 @@
 #include "lists.h"
 #include "tlsf.h"
 #include "config.h"
+#include "guest_mmu.h"
 #include "disasm.h"
 #include "jit_levers.h"
 #include "OMMX.h"
@@ -437,6 +438,11 @@ R10C_TEXT static uintptr_t M68K_Translate_r10c(uint16_t *m68kcodeptr)
     insn_count = 0;
     uint32_t *arm_code = temporary_arm_code;
     uint32_t *end = arm_code;
+#ifdef EMU68_GUEST_MMU
+    gmmu_xl_begin(arm_code, (uint32_t)temporary_arm_code_nominal);
+    end = gmmu_xl_emit_check(end);
+    const uintptr_t gmmu_chk_bytes = (uintptr_t)end - (uintptr_t)arm_code;
+#endif
 
     (void)prologue_size;
     (void)lr_is_saved;
@@ -565,6 +571,14 @@ r10c_again:
 #ifndef __aarch64__
         for (int r=0; r < 16; r++)
             local_state[insn_count].mls_RegMap[r] = RA_GetMappedARMRegister(r);
+#endif
+#ifdef EMU68_GUEST_MMU
+        int gmmu_xl = g_gmmu_active ? gmmu_xl_insn(m68kcodeptr, (uint32_t)(end - arm_code), insn_count) : GMMU_XL_GO;
+        if (gmmu_xl == GMMU_XL_STOP)
+            break;
+#endif
+#ifdef EMU68_GUEST_MMU
+        if (gmmu_xl == GMMU_XL_IFAULT) { end = gmmu_xl_emit_ifetch(end, m68kcodeptr); insn_consumed = 1; } else
 #endif
         end = EmitINSN_r10c(end, &m68kcodeptr, &insn_consumed);
         insn_count+=insn_consumed;
@@ -775,7 +789,12 @@ r10c_again:
             inner_loop = TRUE;
 #if defined(EMU68_INNER_LOOP) && defined(EMU68_BCC_INLINE) && !defined(__aarch64__)
             if (b104_copies == 1u)
-                b104_want = b104_unroll_want_r10c(insn_count, (uintptr_t)end - (uintptr_t)arm_code, 4u * prologue_size,
+                b104_want = b104_unroll_want_r10c(insn_count, (uintptr_t)end - (uintptr_t)arm_code,
+#ifdef EMU68_GUEST_MMU
+                                                  4u * prologue_size + gmmu_chk_bytes,
+#else
+                                                  4u * prologue_size,
+#endif
                                              b104_entry_clean && !b104_tail_dead
                                              && jit_backedge_allowed((uint32_t)b104_lo), b104_back_inside);
             if (b104_copies < b104_want && !soft_break) {

@@ -12,6 +12,7 @@
 
 #include "support.h"
 #include "M68k.h"
+#include "guest_mmu.h"
 #include "RegisterAllocator.h"
 #include "config.h"
 
@@ -47,6 +48,9 @@ uint32_t *EMIT_Exception(uint32_t *ptr, uint16_t exception, uint8_t format, ...)
     *ptr++ = ldr_offset(ctx, sp, __builtin_offsetof(struct M68KState, ISP));
     *ptr++ = b(2);
     *ptr++ = ldr_offset(ctx, sp, __builtin_offsetof(struct M68KState, MSP));
+#ifdef EMU68_GUEST_MMU
+    ptr = gmmu_xl_emit_to_super(ptr);
+#endif
 
 #if   !defined(__aarch64__)
     if (format == 2 || format == 3)
@@ -191,6 +195,9 @@ uint32_t *EMIT_AddressError(uint32_t *ptr, uint8_t addr_reg, uint16_t ssw, uint1
     *ptr++ = ldr_offset(ctx, sp, __builtin_offsetof(struct M68KState, ISP));
     *ptr++ = b(2);
     *ptr++ = ldr_offset(ctx, sp, __builtin_offsetof(struct M68KState, MSP));
+#ifdef EMU68_GUEST_MMU
+    ptr = gmmu_xl_emit_to_super(ptr);
+#endif
 
     /* ---- group-0 frame, pushed from the top down ---- */
     *ptr++ = str_offset_preindex(sp, REG_PC, -4);        /* [sp+10] program counter    */
@@ -232,7 +239,7 @@ static inline uint32_t trace_rd32(uint32_t a)
 {
 #ifdef CHIPSET_BACKEND
     extern unsigned int ps_read_32(unsigned int address);
-    if (a < 0x200000u) return ps_read_32(a);
+    if (a < 0x200000u && !GMMU_ACTIVE()) return ps_read_32(a);
 #endif
     return BE32(*(volatile uint32_t *)(uintptr_t)a);
 }
@@ -240,7 +247,7 @@ static inline void trace_wr32(uint32_t a, uint32_t v)
 {
 #ifdef CHIPSET_BACKEND
     extern void ps_write_32(unsigned int address, unsigned int data);
-    if (a < 0x200000u) { ps_write_32(a, v); return; }
+    if (a < 0x200000u && !GMMU_ACTIVE()) { ps_write_32(a, v); return; }
 #endif
     *(volatile uint32_t *)(uintptr_t)a = BE32(v);
 }
@@ -248,13 +255,14 @@ static inline void trace_wr16(uint32_t a, uint16_t v)
 {
 #ifdef CHIPSET_BACKEND
     extern void ps_write_16(unsigned int address, unsigned int data);
-    if (a < 0x200000u) { ps_write_16(a, v); return; }
+    if (a < 0x200000u && !GMMU_ACTIVE()) { ps_write_16(a, v); return; }
 #endif
     *(volatile uint16_t *)(uintptr_t)a = BE16(v);
 }
 
 void m68k_do_trace(struct M68KState *m68k, uint32_t traced_pc)
 {
+    GMMU_SPACE_SUPER();
     uint32_t vbr     = BE32(m68k->VBR);
     uint32_t handler = trace_rd32(vbr + VECTOR_TRACE);
     uint16_t sr      = BE16(m68k->SR);

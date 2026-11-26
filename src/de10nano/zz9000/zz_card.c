@@ -87,6 +87,12 @@ static int zz_rect_ok(struct zz_card *c, uint32_t membase_off,
     return start < c->backing && end <= c->backing;
 }
 
+#if defined(__arm__)
+#define ZZ_LINE_TAIL __attribute__((noinline, section(".zzline_tail_text")))
+#else
+#define ZZ_LINE_TAIL
+#endif
+ZZ_LINE_TAIL
 static int zz_line_ok(struct zz_card *c, uint32_t membase_off, uint32_t pitch_bytes,
                       uint16_t ux0, uint16_t uy0, uint16_t udx, uint16_t udy,
                       uint16_t len, uint16_t uerr, uint32_t bpp)
@@ -1963,3 +1969,14 @@ void zz_card_init(struct zz_card *c, uint8_t *vram, uint32_t backing,
     set_fb_limit(vram + backing);
     set_fb((uint32_t *)(void *)(vram + ZZ_MEMBASE_OFF), 256);
 }
+
+#if defined(__arm__)
+#define ZZ_CARD_TEXT_PAD_WORDS "26"
+__asm__(".pushsection .text\n"
+        "\t.balign 4\n"
+        "zz_card_text_pad:\n"
+        "\t.rept " ZZ_CARD_TEXT_PAD_WORDS "\n"
+        "\t.inst 0xe7f000f0\n"
+        "\t.endr\n"
+        "\t.popsection\n");
+#endif

@@ -14,6 +14,7 @@
 #include "tlsf.h"
 #include "devicetree.h"
 #include "M68k.h"
+#include "guest_mmu.h"
 #include "HunkLoader.h"
 #include "DuffCopy.h"
 #include "EmuLogo.h"
@@ -608,11 +609,13 @@ extern void chipset_ack_ipl(int level);
 
 static void take_m68k_interrupt(struct M68KState *m68k, int level)
 {
+    GMMU_SPACE_SUPER();
     uint32_t vbr = BE32(m68k->VBR);
     uint32_t handler = BE32(*(volatile uint32_t *)(vbr + 0x60 + level * 4));
     if (handler == 0) {
         kprintf("[JIT:INT] *** level %d autovector is 0 (VBR=%08x) — interrupt NOT taken ***\n",
                 level, vbr);
+        GMMU_SPACE_SYNC(m68k);  /* not taken: back to the space SR names */
         return;
     }
 
@@ -691,6 +694,7 @@ void m68k_do_rte(struct M68KState *m68k)
     }
     m68k->PC = BE32(pc);
     ommx_banks_switch_point(m68k, 0);
+    GMMU_SPACE_SYNC(m68k);
 }
 
 void m68k_do_move_to_sr(struct M68KState *m68k)
@@ -711,6 +715,7 @@ void m68k_do_move_to_sr(struct M68KState *m68k)
     m68k->MOVE2SR_REQ = 0;
     if (old_s && !new_s)
         ommx_banks_switch_point(m68k, 1);
+    GMMU_SPACE_SYNC(m68k);
 }
 #endif
 

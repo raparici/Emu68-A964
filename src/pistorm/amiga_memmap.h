@@ -56,6 +56,7 @@
 #define FEAT2_BLTPACE_UNIT_NS 100u      /* codes 1..254 are this many ns each */
 #define FEAT2_DTREE_ON        0x00010000u
 #define FEAT2_A3D_WAIT_EXACT  0x00020000u
+#define FEAT2_GUEST_MMU       0x00080000u
 static inline unsigned feat2_dtree_offered(unsigned feats2, unsigned desc_ok)
 {
     return (desc_ok && (feats2 & FEAT2_DTREE_ON)) ? 1u : 0u;
@@ -88,6 +89,20 @@ static inline unsigned feat2_dtree_offered(unsigned feats2, unsigned desc_ok)
 #define LIVE_REQ_OFFSET   0x5140u
 #define LIVE_ACK_OFFSET   0x5144u
 #define LIVE_RB_OFFSET    0x5180u
+#define HOSTQ_REQ_OFFSET      0x5160u
+#define HOSTQ_REL_OFFSET      0x5164u
+#define HOSTQ_ACK_OFFSET      0x5D20u
+#define HOSTQ_DONE_OFFSET     0x5D24u
+#define HOSTQ_LEN_OFFSET      0x5D28u
+#define HOSTQ_PARKS_OFFSET    0x5D2Cu
+#define HOSTQ_CANCELS_OFFSET  0x5D30u
+#define HOSTQ_TIMEOUTS_OFFSET 0x5D34u
+#define HOSTQ_REQ_MAGIC       0x5150u   /* 'QP' */
+#define HOSTQ_REL_MAGIC       0x5152u   /* 'QR' */
+#define HOSTQ_ACK_MAGIC       0x5141u   /* 'QA' */
+#define HOSTQ_DONE_MAGIC      0x5144u   /* 'QD' */
+#define GMMU_STATS_OFFSET        0x5FA0u
+#define GMMU_STATS_MAGIC         0x474D5531u   /* 'GMU1' */
 #define LIVE_REQ_MAGIC    0x4C56u        /* 'LV' in [31:16] of the request word */
 #define LIVE_ACK_MAGIC    0x4C41u        /* 'LA' in [31:16] of the ack word     */
 #define LIVE_RB_MAGIC     0x4C565231u    /* 'LVR1', readback word [0]           */
