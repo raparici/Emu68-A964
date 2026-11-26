@@ -40,6 +40,9 @@ int a3d_plat_prot_set(uint32_t key, uint32_t base, uint32_t lo, uint32_t bytes);
 int a3d_plat_prot_pending(uint32_t key, uint32_t on);
 void a3d_plat_present_begin(void);
 uint32_t a3d_plat_display_guard(uint32_t lo, uint32_t hi);
+#ifdef A3D_PLAT_CACHED_VIEW
+const uint8_t *a3d_plat_cached_view(const uint8_t *p, uint32_t len);
+#endif
 #define A3D_PROT_SLOTS          3u
 
 /* ---- a render target, resolved -------------------------------------------------------------------- */

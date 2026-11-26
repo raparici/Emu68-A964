@@ -502,6 +502,112 @@ static uint32_t a3d_present_row_neon(const uint8_t *s, uint8_t *d, uint32_t w, c
 }
 #endif
 
+#if defined(__aarch64__) && !defined(A3D_PRESENT_NEON)
+#define A3D_PRESENT_NEON 1
+#define A3D_A64_LD   "ld1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%[s]], #64\n\t"
+#define A3D_A64_SWAP "rev16 v0.16b, v0.16b\n\trev16 v1.16b, v1.16b\n\trev16 v2.16b, v2.16b\n\trev16 v3.16b, v3.16b\n\t"
+#define A3D_A64_BGR565(q) "ushr v4.8h, " q ".8h, #11\n\tshl v5.8h, " q ".8h, #11\n\tand " q ".16b, " q ".16b, v8.16b\n\t" \
+                          "orr " q ".16b, " q ".16b, v4.16b\n\torr " q ".16b, " q ".16b, v5.16b\n\t"
+#define A3D_A64_555(q)    "ushr v4.8h, " q ".8h, #1\n\tand v4.16b, v4.16b, v9.16b\n\tand " q ".16b, " q ".16b, v10.16b\n\t" \
+                          "orr " q ".16b, " q ".16b, v4.16b\n\t"
+#define A3D_A64_BGR555(q) "shl v4.8h, " q ".8h, #11\n\tushr v4.8h, v4.8h, #1\n\tushr v5.8h, " q ".8h, #1\n\t"           \
+                          "and v5.16b, v5.16b, v11.16b\n\tushr " q ".8h, " q ".8h, #11\n\torr " q ".16b, " q ".16b, v4.16b\n\t" \
+                          "orr " q ".16b, " q ".16b, v5.16b\n\t"
+#define A3D_A64_ALL(M) M("v0") M("v1") M("v2") M("v3")
+/* 32 pixels a step, the 16-bit kinds: v8 0x07E0, v9 0x7FE0, v10 0x001F, v11 0x03E0; v4 / v5 scratch */
+#define A3D_A64_N16(LD, CONV, POST)                                                                           \
+    __asm__ volatile("dup v8.8h, %w[k0]\n\tdup v9.8h, %w[k1]\n\tdup v10.8h, %w[k2]\n\tdup v11.8h, %w[k3]\n\t"  \
+                     "1:\n\t"                                                                                 \
+                     LD CONV POST                                                                             \
+                     "st1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%[d]], #64\n\t"                                  \
+                     "subs %w[n], %w[n], #1\n\t"                                                              \
+                     "b.ne 1b\n\t"                                                                            \
+                     : [s] "+r"(s), [d] "+r"(d), [n] "+r"(n)                                                  \
+                     : [k0] "r"(0x07E0u), [k1] "r"(0x7FE0u), [k2] "r"(0x001Fu), [k3] "r"(0x03E0u)             \
+                     : "cc", "memory", "v0", "v1", "v2", "v3", "v4", "v5", "v8", "v9", "v10", "v11")
+#define A3D_A64_GRP(PA, PB, R, G, B, A, ST)                                                                   \
+    "shrn v15.8b, " PA ".8h, #8\n\tshrn2 v15.16b, " PB ".8h, #8\n\tushr v15.16b, v15.16b, #3\n\t"           \
+    "shrn v30.8b, " PA ".8h, #5\n\tshrn2 v30.16b, " PB ".8h, #5\n\t"                                         \
+    "xtn " PA ".8b, " PA ".8h\n\txtn2 " PA ".16b, " PB ".8h\n\t"                                             \
+    "shl v30.16b, v30.16b, #2\n\tushr v30.16b, v30.16b, #2\n\t"                                              \
+    "shl " PA ".16b, " PA ".16b, #3\n\tushr " PA ".16b, " PA ".16b, #3\n\t"                                  \
+    "tbl " R ".16b, {v8.16b, v9.16b}, v15.16b\n\t"                                                           \
+    "tbl " G ".16b, {v10.16b, v11.16b, v12.16b, v13.16b}, v30.16b\n\t"                                       \
+    "tbl " B ".16b, {v8.16b, v9.16b}, " PA ".16b\n\t"                                                        \
+    "mov " A ".16b, v14.16b\n\t" ST
+#define A3D_A64_N32(LD, R, G, B, A, ST)                                                                       \
+    __asm__ volatile("ld1 {v8.16b, v9.16b}, [%[t5]]\n\tld1 {v10.16b, v11.16b, v12.16b, v13.16b}, [%[t6]]\n\t"  \
+                     "movi v14.16b, #255\n\t"                                                                 \
+                     "1:\n\t"                                                                                 \
+                     LD                                                                                       \
+                     A3D_A64_GRP("v0", "v1", R, G, B, A, ST)                                                  \
+                     A3D_A64_GRP("v2", "v3", R, G, B, A, ST)                                                  \
+                     "subs %w[n], %w[n], #1\n\t"                                                              \
+                     "b.ne 1b\n\t"                                                                            \
+                     : [s] "+r"(s), [d] "+r"(d), [n] "+r"(n)                                                  \
+                     : [t5] "r"(a3d_x5), [t6] "r"(a3d_x6)                                                     \
+                     : "cc", "memory", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10",      \
+                       "v11", "v12", "v13", "v14", "v15", "v30")
+#define A3D_A64_ST4 "st4 {v4.16b, v5.16b, v6.16b, v7.16b}, [%[d]], #64\n\t"
+#define A3D_A64_ST3 "st3 {v4.16b, v5.16b, v6.16b}, [%[d]], #48\n\t"
+
+static uint32_t a3d_present_row_neon(const uint8_t *s, uint8_t *d, uint32_t w, const a3d_pconv *k)
+{
+    uint32_t n = w / 32u;
+    if (n == 0)
+        return 0;
+    const uint32_t done = 32u * n;
+    if (k->kind <= A3D_PK_BGR555)
+    {
+        const uint32_t sel = (k->le ? 0u : 2u) | (k->pc ? 0u : 1u);    /* bit 1: swap in, bit 0: swap out */
+        switch (k->kind * 4u + sel)
+        {
+        case A3D_PK_565 * 4u + 0u:    A3D_A64_N16(A3D_A64_LD, "", ""); break;
+        case A3D_PK_565 * 4u + 1u:    A3D_A64_N16(A3D_A64_LD, "", A3D_A64_SWAP); break;
+        case A3D_PK_565 * 4u + 2u:    A3D_A64_N16(A3D_A64_LD A3D_A64_SWAP, "", ""); break;
+        case A3D_PK_565 * 4u + 3u:    A3D_A64_N16(A3D_A64_LD, "", ""); break;      /* swapped in and out: a copy */
+        case A3D_PK_BGR565 * 4u + 0u: A3D_A64_N16(A3D_A64_LD, A3D_A64_ALL(A3D_A64_BGR565), ""); break;
+        case A3D_PK_BGR565 * 4u + 1u: A3D_A64_N16(A3D_A64_LD, A3D_A64_ALL(A3D_A64_BGR565), A3D_A64_SWAP); break;
+        case A3D_PK_BGR565 * 4u + 2u: A3D_A64_N16(A3D_A64_LD A3D_A64_SWAP, A3D_A64_ALL(A3D_A64_BGR565), ""); break;
+        case A3D_PK_BGR565 * 4u + 3u: A3D_A64_N16(A3D_A64_LD A3D_A64_SWAP, A3D_A64_ALL(A3D_A64_BGR565), A3D_A64_SWAP);
+                                      break;
+        case A3D_PK_555 * 4u + 0u:    A3D_A64_N16(A3D_A64_LD, A3D_A64_ALL(A3D_A64_555), ""); break;
+        case A3D_PK_555 * 4u + 1u:    A3D_A64_N16(A3D_A64_LD, A3D_A64_ALL(A3D_A64_555), A3D_A64_SWAP); break;
+        case A3D_PK_555 * 4u + 2u:    A3D_A64_N16(A3D_A64_LD A3D_A64_SWAP, A3D_A64_ALL(A3D_A64_555), ""); break;
+        case A3D_PK_555 * 4u + 3u:    A3D_A64_N16(A3D_A64_LD A3D_A64_SWAP, A3D_A64_ALL(A3D_A64_555), A3D_A64_SWAP);
+                                      break;
+        case A3D_PK_BGR555 * 4u + 0u: A3D_A64_N16(A3D_A64_LD, A3D_A64_ALL(A3D_A64_BGR555), ""); break;
+        case A3D_PK_BGR555 * 4u + 1u: A3D_A64_N16(A3D_A64_LD, A3D_A64_ALL(A3D_A64_BGR555), A3D_A64_SWAP); break;
+        case A3D_PK_BGR555 * 4u + 2u: A3D_A64_N16(A3D_A64_LD A3D_A64_SWAP, A3D_A64_ALL(A3D_A64_BGR555), ""); break;
+        default:                      A3D_A64_N16(A3D_A64_LD A3D_A64_SWAP, A3D_A64_ALL(A3D_A64_BGR555), A3D_A64_SWAP);
+                                      break;
+        }
+        return done;
+    }
+    if (k->le)
+        switch (k->kind)
+        {
+        case A3D_PK_ARGB: A3D_A64_N32(A3D_A64_LD, "v5", "v6", "v7", "v4", A3D_A64_ST4); break;
+        case A3D_PK_ABGR: A3D_A64_N32(A3D_A64_LD, "v7", "v6", "v5", "v4", A3D_A64_ST4); break;
+        case A3D_PK_RGBA: A3D_A64_N32(A3D_A64_LD, "v4", "v5", "v6", "v7", A3D_A64_ST4); break;
+        case A3D_PK_BGRA: A3D_A64_N32(A3D_A64_LD, "v6", "v5", "v4", "v7", A3D_A64_ST4); break;
+        case A3D_PK_RGB:  A3D_A64_N32(A3D_A64_LD, "v4", "v5", "v6", "v7", A3D_A64_ST3); break;
+        default:          A3D_A64_N32(A3D_A64_LD, "v6", "v5", "v4", "v7", A3D_A64_ST3); break;
+        }
+    else
+        switch (k->kind)
+        {
+        case A3D_PK_ARGB: A3D_A64_N32(A3D_A64_LD A3D_A64_SWAP, "v5", "v6", "v7", "v4", A3D_A64_ST4); break;
+        case A3D_PK_ABGR: A3D_A64_N32(A3D_A64_LD A3D_A64_SWAP, "v7", "v6", "v5", "v4", A3D_A64_ST4); break;
+        case A3D_PK_RGBA: A3D_A64_N32(A3D_A64_LD A3D_A64_SWAP, "v4", "v5", "v6", "v7", A3D_A64_ST4); break;
+        case A3D_PK_BGRA: A3D_A64_N32(A3D_A64_LD A3D_A64_SWAP, "v6", "v5", "v4", "v7", A3D_A64_ST4); break;
+        case A3D_PK_RGB:  A3D_A64_N32(A3D_A64_LD A3D_A64_SWAP, "v4", "v5", "v6", "v7", A3D_A64_ST3); break;
+        default:          A3D_A64_N32(A3D_A64_LD A3D_A64_SWAP, "v6", "v5", "v4", "v7", A3D_A64_ST3); break;
+        }
+    return done;
+}
+#endif
+
 void a3d_present_row(const uint8_t *s, uint8_t *d, uint32_t w, uint32_t fmt, uint32_t le)
 {
     const a3d_pconv k = a3d_pconv_of(fmt, le);
@@ -574,6 +680,16 @@ static void a3d_present_run_inner(const a3d_present *pr)
     a3d_display_guard(t, pr->fence, 0u);
     a3d_cnt.presents++;
     const uint32_t le = g_be->color_le;
+#ifdef __aarch64__
+    const uint32_t row_bytes = a3d_pconv_of(t->format, le).bpp * t->width;
+#else
+    const uint32_t row_bytes = t->bprow;
+#endif
+#ifdef A3D_PLAT_CACHED_VIEW
+    const uint8_t *const priv = a3d_plat_cached_view(t->priv, 2u * t->bw * t->height);
+#else
+    const uint8_t *const priv = t->priv;
+#endif
     uint32_t band = 0, brow = 0;
     for (uint32_t y = 0; y < t->height; y++)
     {
@@ -588,9 +704,9 @@ static void a3d_present_run_inner(const a3d_present *pr)
         if (band >= 64u || !((pr->bands >> band) & 1u))
             continue;
         uint8_t *d = t->host + y * t->bprow;
-        const uint8_t *s = t->priv + 2u * y * t->bw;
+        const uint8_t *s = priv + 2u * y * t->bw;
         a3d_present_row(s, d, t->width, t->format, le);
-        a3d_plat_clean(d, t->bprow);
+        a3d_plat_clean(d, row_bytes);
     }
 }
 
