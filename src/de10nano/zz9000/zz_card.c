@@ -87,6 +87,32 @@ static int zz_rect_ok(struct zz_card *c, uint32_t membase_off,
     return start < c->backing && end <= c->backing;
 }
 
+static int zz_line_ok(struct zz_card *c, uint32_t membase_off, uint32_t pitch_bytes,
+                      uint16_t ux0, uint16_t uy0, uint16_t udx, uint16_t udy,
+                      uint16_t len, uint16_t uerr, uint32_t bpp)
+{
+    int32_t x0 = (int16_t)ux0, y0 = (int16_t)uy0;
+    int32_t dx = (int16_t)udx, dy = (int16_t)udy;
+    int32_t adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int     xmaj = adx >= ady;
+    int64_t L = xmaj ? adx : ady, S = xmaj ? ady : adx;
+    int64_t m = len;
+    if (L) {
+        int64_t acc = (int64_t)(int16_t)uerr + (int64_t)len * S;
+        m = acc < 0 ? 0 : acc / L;
+        if (m > len)
+            m = len;
+    }
+    int64_t ex = x0 + (dx < 0 ? -1 : 1) * (xmaj ? (int64_t)len : m);
+    int64_t ey = y0 + (dy < 0 ? -1 : 1) * (xmaj ? m : (int64_t)len);
+    int64_t xlo = x0 < ex ? x0 : ex, xhi = x0 < ex ? ex : x0;
+    int64_t ylo = y0 < ey ? y0 : ey, yhi = y0 < ey ? ey : y0;
+    if (xlo < 0 || ylo < 0)
+        return 0;
+    return zz_rect_ok(c, membase_off, pitch_bytes, (uint32_t)xlo, (uint32_t)ylo,
+                      (uint32_t)(xhi - xlo + 1), (uint32_t)(yhi - ylo + 1), bpp);
+}
+
 /* Linear source blob (templates, planar data, YUV): off..off+len must fit. */
 static int zz_blob_ok(struct zz_card *c, uint32_t membase_off, uint64_t len)
 {
@@ -952,9 +978,8 @@ static void zz_dma_op(struct zz_card *c, uint16_t op)
         uint16_t pitch = GDB16(d->pitch[0]);
         uint32_t off = GDB32(d->offset[0]);
         unsigned cm = d->u8_user[0];
-        if (!zz_rect_ok(c, off, (uint32_t)pitch * 4, 0, 0,
-                        (uint32_t)x0 + x1 + 2, (uint32_t)y0 + y1 + 2,
-                        zz_bpp(cm)))
+        if (!zz_line_ok(c, off, (uint32_t)pitch * 4, x0, y0, x1, y1,
+                        len, err, zz_bpp(cm)))
             break;
         zz_engine_fb(c, off, pitch);
         if (line_uses_solid_path(pat, d->mask, d->u8_user[1]))
@@ -1710,10 +1735,9 @@ void zz_card_reg_write16(struct zz_card *c, uint32_t off, uint16_t v)
 
     case 0x3a: /* DRAWLINE */
         zz_sprite_undraw(c);
-        if (zz_rect_ok(c, c->dst_off, (uint32_t)c->row_pitch * 4, 0, 0,
-                       (uint32_t)c->x[0] + c->x[1] + 2,
-                       (uint32_t)c->y[0] + c->y[1] + 2,
-                       zz_bpp(c->colormode))) {
+        if (zz_line_ok(c, c->dst_off, (uint32_t)c->row_pitch * 4,
+                       c->x[0], c->y[0], c->x[1], c->y[1],
+                       c->user[0], c->user[2], zz_bpp(c->colormode))) {
             zz_engine_fb(c, c->dst_off, c->row_pitch);
             if (line_uses_solid_path(c->x[2], (uint8_t)(v & 0xff),
                                      c->fg_minterm))
