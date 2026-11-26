@@ -16,6 +16,10 @@ a3d_stats_t a3d_cnt;
 a3d_pass a3d_P;
 a3d_binner a3d_B;
 a3d_ctx a3d_ctxs[A3D_MAX_CTX];
+#ifdef A3D_PIPE
+uint32_t a3d_pipe_on;
+a3d_pipe_stats_t a3d_pipecnt;
+#endif
 
 static const a3d_backend *g_be;
 static uint32_t g_ready;
@@ -710,6 +714,41 @@ static void a3d_present_run_inner(const a3d_present *pr)
     }
 }
 
+#ifdef A3D_PIPE
+static void a3d_pipe_frame_open(a3d_ctx *c)
+{
+    if (c->frame_passes)
+        return;                             /* not the frame's first pass: its buffer is chosen */
+    c->pipe_fence = 0;
+    if (!a3d_pipe_on || c->tgt.direct || c->tgt.priv == 0)
+        return;
+    a3d_pbuf *b = a3d_pbuf_cur(c);
+    if (b == 0)
+        return;
+    if (b->va == c->last_frame_priv && b->fence > g_done_polled)
+        b = a3d_pbuf_rename(c);             /* the last frame's present still reads it: the other buffer */
+    if (b && b->fence > g_done_polled)
+        c->pipe_fence = b->fence;           /* (still the last frame's buffer: the guard takes last_frame_fence) */
+}
+
+static uint32_t a3d_pipe_frame_submit(a3d_ctx *c)
+{
+    const uint32_t prev = c->last_frame_fence;
+    const uint32_t f = a3d_submit(c, A3D_SUB_FRAME);
+    if (a3d_pipe_on && c->last_frame_fence != prev && prev > g_done_polled)
+    {
+        const uint32_t t0 = a3d_plat_cycles();
+        a3d_drain_to(prev);
+        a3d_pipecnt.throttle_waits++;
+        a3d_pipecnt.throttle_ticks += a3d_plat_cycles() - t0;
+    }
+    return f;
+}
+#define A3D_FRAME_SUBMIT(c) a3d_pipe_frame_submit(c)
+#else
+#define A3D_FRAME_SUBMIT(c) a3d_submit((c), A3D_SUB_FRAME)
+#endif
+
 int a3d_pass_ensure(a3d_ctx *c)
 {
     const uint32_t ci = a3d_ctx_index(c);
@@ -733,6 +772,9 @@ int a3d_pass_ensure(a3d_ctx *c)
         return e;
     if (!a3d_bin_geometry_c11(&a3d_B, c->tgt.bw, c->tgt.height, g_be->id == A3D_BE_FABRIC))
         return W3D_UNSUPPORTEDFMT;
+#ifdef A3D_PIPE
+    a3d_pipe_frame_open(c);
+#endif
     a3d_chains_release();
     a3d_bin_begin_list(&a3d_B);
     if (g_bin_owner != ci + 1u)
@@ -887,11 +929,29 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
     const uint32_t ci = a3d_ctx_index(c);
     if (!a3d_P.open || a3d_P.ctx != ci)
         return c->fence_sub;
+#ifdef A3D_PIPE
+    uint32_t guard = c->last_frame_fence, pipe = 0;
+    if (a3d_pipe_on && !c->tgt.direct && c->tgt.priv && c->tgt.priv != c->last_frame_priv)
+    {
+        guard = c->pipe_fence;
+        pipe = 1;
+    }
+    if (guard > g_done_polled)
+    {
+        const uint32_t t0 = a3d_plat_cycles();
+        a3d_cnt.frame_guard_waits++;
+        a3d_drain_to(guard);
+        a3d_pipecnt.guard_waits++;
+        a3d_pipecnt.pipe_waits += pipe;
+        a3d_pipecnt.guard_ticks += a3d_plat_cycles() - t0;
+    }
+#else
     if (c->last_frame_fence > g_done_polled)
     {
         a3d_cnt.frame_guard_waits++;
         a3d_drain_to(c->last_frame_fence);
     }
+#endif
     a3d_priv_guard(c, 0u);
     if (c->tgt.direct)
         a3d_display_guard(&c->tgt, a3d_P.fence, 1u);
@@ -1030,7 +1090,12 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
     if (g_be->submit(&ls) != 0)
         a3d_cnt.errors++;
     if (why == A3D_SUB_FRAME)
+    {
         c->last_frame_fence = fence;
+#ifdef A3D_PIPE
+        c->last_frame_priv = c->tgt.direct ? 0 : c->tgt.priv;
+#endif
+    }
     g_fence = fence;
     g_area_fence[area] = fence;
     c->fence_sub = fence;
@@ -1531,6 +1596,9 @@ int a3d_init(uint32_t backend)
             if ((a3d_ctxs[i].prot >> s) & 1u)
                 a3d_plat_prot_set(i * A3D_PROT_SLOTS + s, 0, 0, 0);
     memset(&a3d_cnt, 0, sizeof(a3d_cnt));
+#ifdef A3D_PIPE
+    memset(&a3d_pipecnt, 0, sizeof(a3d_pipecnt));
+#endif
     a3d_cnt.wait_mode = a3d_wait_mode;
     a3d_pbuf_reset();
     a3d_state_epoch++;
@@ -1807,7 +1875,7 @@ void a3d_oncall(uint32_t id, uint32_t regs[4], uint32_t via_trap)
         }
         break;
     case A3D_FRAME:
-        r1 = a3d_submit(c, A3D_SUB_FRAME);
+        r1 = A3D_FRAME_SUBMIT(c);
         g_be->progress(a3d_wait_budget / 4u);
         c->frames++;
         c->never_ended = 0;

@@ -18,6 +18,10 @@
 #include "a3d_heap.h"
 #include "a3d_bin.h"
 
+#if defined(BIGMIG_DE25) && !defined(A3D_PIPE)
+#define A3D_PIPE 1
+#endif
+
 #define A3D_AGENT_VERSION       4u
 #define A3D_MAX_CTX             8u
 #define A3D_MAX_TEX             1024u
@@ -332,6 +336,10 @@ struct a3d_ctx
     uint32_t fog_key[6];            /* mode, start, end, density bits, the w scale exponent, valid    */
     uint32_t fog_lut[RIX_FOG_LUT_WORDS];
     uint32_t clear_color, clear_depth;
+#ifdef A3D_PIPE
+    const uint8_t *last_frame_priv;
+    uint32_t pipe_fence;
+#endif
 };
 typedef struct a3d_ctx a3d_ctx;
 
@@ -429,6 +437,21 @@ void a3d_pbuf_reset(void);                               /* a3d_init            
 void a3d_priv_fill_ref(const a3d_target *t, uint32_t y0, uint32_t y1, uint32_t le);
 int a3d_tgt_cached(const a3d_ctx *c);                    /* the open pass's target words unchanged            */
 void a3d_tgt_cache(const a3d_ctx *c);                    /* ... remember them (and c->tgt)                    */
+#ifdef A3D_PIPE
+a3d_pbuf *a3d_pbuf_rename(a3d_ctx *c);
+extern uint32_t a3d_pipe_on;
+typedef struct a3d_pipe_stats
+{
+    uint32_t renames;           /* frames that took the context's other private buffer (the last one's present owed)  */
+    uint32_t rename_refused;    /* ... that could not (no second buffer: the pool's reserve, another target's)          */
+    uint32_t guard_waits;       /* frame boundary guards that waited (a3d_cnt.frame_guard_waits, both modes)            */
+    uint32_t pipe_waits;        /* ... of them for an EARLIER frame's present on this frame's buffer (not the last's)   */
+    uint64_t guard_ticks;
+    uint32_t throttle_waits;    /* FlushFrames that waited, after their kick, for the previous frame's present        */
+    uint64_t throttle_ticks;    /* ... a3d_plat_cycles() ticks in them (the GPU's previous frame + its present)        */
+} a3d_pipe_stats_t;
+extern a3d_pipe_stats_t a3d_pipecnt;
+#endif
 void a3d_poll_quick(void);                               /* a poll that found nothing completed               */
 void a3d_poll_noted(void);                               /* a full poll wrote every context's PENDING word    */
 extern uint32_t a3d_poll_dirty;                          /* a texture freed / retired: the next poll walks them */
