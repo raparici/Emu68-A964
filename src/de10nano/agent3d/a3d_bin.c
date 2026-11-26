@@ -9,6 +9,11 @@
 /* BigMig 3Dx2: the per-band binner. */
 
 #include "a3d_bin.h"
+#if defined(__arm__) && !defined(__APPLE__) && !defined(A3D_HEAP_LIB68K)
+#define A3D_B117_TEXT   __attribute__((section(".b117_tail_text"), noinline))
+#else
+#define A3D_B117_TEXT   __attribute__((noinline))
+#endif
 
 /* the eight non-TMU state registers, in the order a band list starts with (RasterIX's RenderState) */
 static const uint32_t a3d_order0[8] = {
@@ -21,7 +26,7 @@ static int a3d_tracked(uint32_t addr)
     return addr <= 15u && addr != RIX_REG_Y_OFFSET && addr != RIX_REG_RENDER_RESOLUTION;
 }
 
-void a3d_bin_init(a3d_binner *b, uint32_t mode, uint32_t tmus, uint32_t max_bands, uint32_t band_pixels,
+A3D_B117_TEXT void a3d_bin_init(a3d_binner *b, uint32_t mode, uint32_t tmus, uint32_t max_bands, uint32_t band_pixels,
                   uint32_t gram)
 {
     memset(b, 0, sizeof(*b));
@@ -521,12 +526,13 @@ void a3d_bin_band_header(a3d_binner *b, uint32_t band, uint32_t color_base, uint
     const uint32_t y0 = a3d_bin_band_y0(b, band);
     const uint32_t rows = a3d_bin_band_rows(b, band);
     const uint32_t off = y0 * b->res_x * 2u;
+    const uint32_t coff = b->color_bpp == 4u ? off * 2u : off;
     uint32_t v;
     v = ((rows & 0x7FFu) << 16) | (b->res_x & 0x7FFu);
     a3d_add(b, band, RIX_OP_RENDER_CONFIG | RIX_REG_RENDER_RESOLUTION, &v, 1);
     v = ((b->res_y - y0 - rows) & 0x7FFu) << 16;
     a3d_add(b, band, RIX_OP_RENDER_CONFIG | RIX_REG_Y_OFFSET, &v, 1);
-    v = color_base + off;
+    v = color_base + coff;
     a3d_add(b, band, RIX_OP_RENDER_CONFIG | RIX_REG_COLOR_BUFFER_ADDR, &v, 1);
     v = depth_base + off;
     a3d_add(b, band, RIX_OP_RENDER_CONFIG | RIX_REG_DEPTH_BUFFER_ADDR, &v, 1);

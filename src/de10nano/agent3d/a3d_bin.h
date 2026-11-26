@@ -76,6 +76,7 @@ typedef struct a3d_binner
     uint32_t lines_recip;
     uint32_t recip_of;
     uint32_t list_pf;
+    uint32_t color_bpp;
     /* the logical state */
     uint32_t gen;
     uint32_t item_gen[A3D_ITEMS];       /* generation of each item's last change; 0 = never set   */

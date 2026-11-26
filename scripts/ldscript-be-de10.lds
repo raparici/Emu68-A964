@@ -113,10 +113,11 @@ SECTIONS
         *(.bss.~a3d_r8)
         *(.bss.~zz_ap)
         *(.bss.~r9)
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .bss.~*)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .bss.~[!b]*)
         *jit_r10c.c.obj(.bss .bss.* COMMON)
         *jit_r10a1.c.obj(.bss .bss.* COMMON)
         *a3d_heapb.c.obj(.bss .bss.* COMMON)
+        *(.bss.~b*)
     }
     . = ALIGN(0x1000);
 
@@ -163,6 +164,10 @@ SECTIONS
         *mgl_texds.c.obj(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
         *mgl_texgen.c.obj(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
         __mglc_end = .;
+        __b117_start = .;
+        *(.b117_tail_text)
+        *(.b117_tail_rodata)
+        __b117_end = .;
         . = __mglc_start + 0x4947C;
         *(.b162_tail_text)
         *(.b162_tail_data)
@@ -175,6 +180,7 @@ SECTIONS
         *(.l2c1_tail_data)
     }
     ASSERT(__mglc_end <= __mglc_start + 0x4947C, "the GL core outgrew its slot (fw 0.9.352): raise it by 0x2000")
+    ASSERT(__b117_end <= __mglc_start + 0x4947C, "the GL core + the 3D engine's late functions outgrew the GL core's slot: raise it by 0x2000")
     . = ALIGN(0x1000);
 
     _end = . ;

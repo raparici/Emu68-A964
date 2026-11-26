@@ -185,11 +185,14 @@ static int32_t a3d_target_read(const a3d_ctx *c, a3d_target *t)
     t->phys = a3d_g_phys(first);
     const uint32_t ord = g_be->orders ? g_be->orders() : (g_be->color_le ? A3D_ORD_LE : A3D_ORD_BE);
     const uint32_t gpu = g_be->id == A3D_BE_FABRIC;
-    const uint32_t inplace = (fmt == W3D_FMT_R5G6B5PC && (ord & A3D_ORD_LE)) || (fmt == W3D_FMT_R5G6B5 && (ord & A3D_ORD_BE));
-    t->direct = inplace && bprow == width * 2u && t->phys != 0
+    const uint32_t c32 = a3d_c32_of(fmt);
+    const uint32_t inplace = (fmt == W3D_FMT_R5G6B5PC && (ord & A3D_ORD_LE)) || (fmt == W3D_FMT_R5G6B5 && (ord & A3D_ORD_BE))
+                             || (c32 != 0u && (ord & A3D_ORD_32));
+    t->direct = inplace && bprow == width * bpp && t->phys != 0
                 && (!gpu || ((t->phys & 7u) == 0u
                              && a3d_bin_pick_lines(width, height, a3d_B.band_pixels, a3d_B.max_bands, 1u) != 0u));
     t->color_be = t->direct && fmt == W3D_FMT_R5G6B5;
+    t->color32 = t->direct ? c32 : 0u;
     t->bw = (!t->direct && gpu) ? (width + 63u) & ~63u : width;
     return W3D_SUCCESS;
 }
@@ -772,6 +775,7 @@ int a3d_pass_ensure(a3d_ctx *c)
         return e;
     if (!a3d_bin_geometry_c11(&a3d_B, c->tgt.bw, c->tgt.height, g_be->id == A3D_BE_FABRIC))
         return W3D_UNSUPPORTEDFMT;
+    a3d_B.color_bpp = c->tgt.color32 ? 4u : 2u;
 #ifdef A3D_PIPE
     a3d_pipe_frame_open(c);
 #endif
@@ -1050,6 +1054,7 @@ static uint32_t a3d_submit_inner(a3d_ctx *c, uint32_t why)
         a3d_cnt.sub_frame++;
     }
     ls.color_be = c->tgt.direct && c->tgt.color_be;
+    ls.color32 = c->tgt.direct ? c->tgt.color32 : 0u;
     ls.region[0].phys = a3d_heap_phys_base();
     ls.region[0].bytes = A3D_HEAP_SPAN0_BYTES;
     ls.region[0].va = a3d_heap_va_base();

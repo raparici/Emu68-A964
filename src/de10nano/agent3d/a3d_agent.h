@@ -62,6 +62,7 @@ typedef struct a3d_target
     uint32_t priv_phys;
     uint32_t bw;
     uint32_t color_be;
+    uint32_t color32;
 } a3d_target;
 
 void a3d_present_row(const uint8_t *s, uint8_t *d, uint32_t w, uint32_t fmt, uint32_t le);
@@ -83,6 +84,7 @@ typedef struct a3d_listset
     uint32_t nregions;
     uint32_t ctx;               /* context index (for the completion work)                      */
     uint32_t color_be;
+    uint32_t color32;
 } a3d_listset;
 
 typedef struct a3d_backend
@@ -101,6 +103,12 @@ typedef struct a3d_backend
 } a3d_backend;
 #define A3D_ORD_LE      1u
 #define A3D_ORD_BE      2u
+#define A3D_ORD_32      4u          /* W3D_FMT_A8R8G8B8 / R8G8B8A8 / A8B8G8R8 / B8G8R8A8 */
+static inline uint32_t a3d_c32_of(uint32_t fmt)
+{
+    return fmt == W3D_FMT_A8R8G8B8 ? 1u : fmt == W3D_FMT_R8G8B8A8 ? 2u : fmt == W3D_FMT_A8B8G8R8 ? 3u
+           : fmt == W3D_FMT_B8G8R8A8 ? 4u : 0u;
+}
 
 extern const a3d_backend a3d_be_null;
 extern const a3d_backend a3d_be_soft;
@@ -112,6 +120,8 @@ int a3d_fabric_probe(void);
 uint32_t a3d_backend_id(void);
 uint32_t a3d_chunks_held(void);
 extern uint32_t a3d_fab_fe_force;
+extern uint32_t a3d_fab_c32_off;
+uint32_t a3d_fab_c32(void);
 typedef struct a3d_soft_tu
 {
     const uint8_t *base;        /* the texture's block (level 0 first, little-endian texels) */
@@ -226,6 +236,7 @@ typedef struct a3d_stats_t
     uint32_t park_finishes;     /* parked work finished early: a CPU touch, a 2D fence, an eviction            */
     uint32_t priv_guard_waits;  /* a set or a fill for one target waited for another target's present          */
     uint32_t display_waits;     /* a set waited for a deferred flip away from its target (a3d_display_guard)    */
+    uint32_t fab_c32_sets;      /* sets the GPU rendered with CTRL.C32: a 32-bit target in place (core r33+)     */
 } a3d_stats_t;
 #define A3D_STATS_M1A_BYTES     104u
 extern a3d_stats_t a3d_cnt;
@@ -246,6 +257,17 @@ extern a3d_stats_t a3d_cnt;
 #define A3D_TAIL_RODATA
 #endif
 #define A3D_TAIL_CALL   A3D_TAIL_TEXT __attribute__((noinline))
+#if defined(__arm__) && !defined(__APPLE__) && !defined(A3D_HEAP_LIB68K)
+#define A3D_B117_TEXT   __attribute__((section(".b117_tail_text"), noinline))
+#define A3D_B117_BSS    __attribute__((section(".bss.~b117")))
+#define A3D_B117_RODATA __attribute__((section(".b117_tail_rodata")))
+#define A3D_B117_HOLE(name, sec) __attribute__((section(sec), used)) static const uint32_t name[10] = { 0 }
+#else
+#define A3D_B117_TEXT   __attribute__((noinline))
+#define A3D_B117_BSS
+#define A3D_B117_RODATA
+#define A3D_B117_HOLE(name, sec) typedef int name##_unused
+#endif
 #if defined(__arm__) && !defined(__APPLE__) && !defined(A3D_HEAP_LIB68K)
 #define A3D_R8_BSS      __attribute__((section(".bss.~a3d_r8")))
 #else

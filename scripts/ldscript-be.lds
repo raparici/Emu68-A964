@@ -103,10 +103,11 @@ SECTIONS
         *(.bss.~a3d_r8)
         *(.bss.~zz_ap)
         *(.bss.~r9)
-        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .bss.~*)
+        *(EXCLUDE_FILE(*a3d_mglc.c.obj *mgl_geom.c.obj *mgl_state.c.obj *mgl_math.c.obj *mgl_rsplan.c.obj *mgl_abi5.c.obj *mgl_glu.c.obj *mgl_light.c.obj *mgl_glutq.c.obj *mgl_mtex.c.obj *mgl_readpx.c.obj *mgl_texds.c.obj *mgl_texgen.c.obj *jit_r10a1.c.obj *jit_b162.c.obj *jit_b166.c.obj *a3d_heapb.c.obj) .bss.~[!b]*)
         *jit_r10c.c.obj(.bss .bss.* COMMON)
         *jit_r10a1.c.obj(.bss .bss.* COMMON)
         *a3d_heapb.c.obj(.bss .bss.* COMMON)
+        *(.bss.~b*)
     }
     . = ALIGN(0x1000);
 
@@ -157,6 +158,8 @@ SECTIONS
         *(.b166_tail_text)
         *(.b166_tail_data)
         *jit_b166.c.obj(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON)
+        *(.b117_tail_text)
+        *(.b117_tail_rodata)
     }
     . = ALIGN(0x1000);
 

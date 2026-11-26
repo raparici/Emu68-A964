@@ -30,11 +30,14 @@
 #define FAB_CTRL_SWAP   0x02u
 #define FAB_CTRL_ERRCLR 0x10u
 #define FAB_CTRL_CSWAP  0x20u
+#define FAB_CTRL_C32    0x40u
+#define FAB_CTRL_CORD(o) (((o) & 3u) << 7)  /* ... in this byte order: [7] alpha last, [8] blue first */
 #define FAB_STATUS_ACTIVE 0x01u
 #define FAB_CAPS_UNITS(c)   ((c) & 0xFu)
 #define FAB_CAPS_TV_RAW     (1u << 8)
 #define FAB_CAPS_LINK       (1u << 9)
 #define FAB_CAPS_CSWAP      (1u << 14)
+#define FAB_CAPS_C32        (1u << 15)
 
 #define A3D_FAB_SPIN_US     1000u
 #define A3D_FAB_HANG_MS     2000u       /* no fence for this long: the set is given up on                 */
@@ -42,6 +45,7 @@
 #define FAB_Q               4u
 
 uint32_t a3d_fab_fe_force;
+A3D_B117_BSS uint32_t a3d_fab_c32_off;
 #define FAB_NEG(x) 0u
 
 typedef struct fab_set
@@ -61,12 +65,15 @@ static uint32_t g_t0;
 static uint32_t g_polls;                /* FENCE_DONE reads since that doorbell (the clock if there is none) */
 static uint32_t g_cswap;
 static uint32_t g_ctrl;
+static A3D_B117_BSS uint32_t g_c32;
 
 #define FAB_NEG_NOCSWAP 0u
-static uint32_t fab_ctrl_bits(uint32_t cswap)
+#define FAB_NEG_NOC32 0u
+static uint32_t fab_ctrl_bits(uint32_t cswap, uint32_t c32)
 {
     return (FAB_NEG(a3d_fab_neg_noswap) ? 0u : FAB_CTRL_SWAP) | FAB_CTRL_ENABLE
-           | (cswap && g_cswap && !FAB_NEG_NOCSWAP ? FAB_CTRL_CSWAP : 0u);
+           | (cswap && g_cswap && !FAB_NEG_NOCSWAP ? FAB_CTRL_CSWAP : 0u)
+           | (c32 && g_c32 && !FAB_NEG_NOC32 ? FAB_CTRL_C32 | FAB_CTRL_CORD(c32 - 1u) : 0u);
 }
 
 static uint32_t fab_rd(uint32_t off)
@@ -80,11 +87,12 @@ static void fab_wr(uint32_t off, uint32_t v)
         a3d_plat_gpu_wr(off, v);
 }
 
-int a3d_fabric_probe(void)
+A3D_B117_TEXT int a3d_fabric_probe(void)
 {
     g_found = 0;
     g_units = 0;
     g_cswap = 0;
+    g_c32 = 0;
     if (!a3d_plat_gpu_map())
         return 0;
     if (fab_rd(FAB_ID) != FAB_ID_BGPU)
@@ -96,6 +104,7 @@ int a3d_fabric_probe(void)
     g_found = 1;
     g_units = FAB_CAPS_UNITS(caps);
     g_cswap = (caps & FAB_CAPS_CSWAP) ? 1u : 0u;
+    g_c32 = (caps & FAB_CAPS_C32) && !a3d_fab_c32_off ? 1u : 0u;
     return 1;
 }
 
@@ -137,7 +146,7 @@ static void fab_kick(void)
     }
     a3d_tex_l2_dirty = 0;
     {
-        const uint32_t ctrl = fab_ctrl_bits(n->ls.color_be);
+        const uint32_t ctrl = fab_ctrl_bits(n->ls.color_be, n->ls.color32);
         if (ctrl != g_ctrl)
         {
             fab_wr(FAB_CTRL, ctrl);
@@ -145,6 +154,8 @@ static void fab_kick(void)
         }
         if (ctrl & FAB_CTRL_CSWAP)
             a3d_cnt.fab_cswap_sets++;
+        if (ctrl & FAB_CTRL_C32)
+            a3d_cnt.fab_c32_sets++;
     }
     n->seq = ++g_seq;
     fab_wr(FAB_SUBMIT_DIR, n->ls.dir_phys + 32u);
@@ -311,7 +322,7 @@ static void a3d_fab_reset(void)
             return;
         }
     }
-    const uint32_t ctrl = fab_ctrl_bits(0);
+    const uint32_t ctrl = fab_ctrl_bits(0, 0);
     fab_wr(FAB_CTRL, ctrl | FAB_CTRL_ERRCLR);
     g_ctrl = ctrl;
     fab_wr(FAB_FE_FORCE, a3d_fab_fe_force);
@@ -323,9 +334,14 @@ static uint32_t a3d_fab_units(void)
     return g_units;
 }
 
+A3D_B117_TEXT uint32_t a3d_fab_c32(void)
+{
+    return g_c32;
+}
+
 static uint32_t a3d_fab_orders(void)
 {
-    return A3D_ORD_LE | (g_cswap ? A3D_ORD_BE : 0u);
+    return A3D_ORD_LE | (g_cswap ? A3D_ORD_BE : 0u) | (g_c32 ? A3D_ORD_32 : 0u);
 }
 
 #define A3D_FAB_LOOK_US 100u
