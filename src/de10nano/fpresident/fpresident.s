@@ -145,7 +145,7 @@ RomTag:
 	dc.l	ResId
 	dc.l	ResInit
 ResName:	dc.b	"bigmig.fpresident",0
-ResId:		dc.b	"bigmig.fpresident 1.8 (2026-10-04)",13,10,0
+ResId:		dc.b	"bigmig.fpresident 1.9 (2026-11-22)",13,10,0
 	cnop	0,2
 RomEnd:
 DiagCopyEnd:
@@ -381,6 +381,9 @@ InstallShims:
 	lea	(n_040-PayloadStart)(a4),a1	; name
 	lea	(id_040-PayloadStart)(a4),a3	; id string
 	bsr	AddShim
+	btst	#6,d7				; AFB_FPU40: exec saw the on-chip FPU
+	beq.s	.n40
+	ori.b	#$30,EXEC_AttnFlags+1(a6)	; AFF_68881|AFF_68882
 .n40:
 	movem.l	(sp)+,d2-d7/a2-a3
 	rts
