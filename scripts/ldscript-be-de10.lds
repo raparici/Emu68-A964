@@ -37,6 +37,9 @@ SECTIONS
         *(.r9_textend_rodata)
         *(.r10_textend)
         *(.r10_textend_rodata)
+        __a3d_tr_start = .;
+        *(.a3d_tr_text)
+        ASSERT(ALIGN(__a3d_tr_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.355: .a3d_tr_text crossed .rodata's page -- .rodata would move");
     }
 
     .rodata ALIGN(0x1000) :

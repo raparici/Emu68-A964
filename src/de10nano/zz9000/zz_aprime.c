@@ -160,4 +160,19 @@ ZZ_AP_LATE int a3d_fw_prot_fault_ap(uint32_t dfar)
     return 1;
 }
 
+__attribute__((section(".a3d_tr_text"), noinline)) void zz9000_vram_fence(uint32_t lo, uint32_t hi)
+{
+    extern void a3d_fw_fence_dma(uint32_t lo, uint32_t hi);
+    extern int zz_blitq_pending(void);
+    a3d_fw_fence_dma(lo, hi);
+    if (g_ap_qdrain && zz_blitq_pending())
+        (void)emu68_fastbank_call4((void *)g_ap_qdrain, 0, 0, 0, 0);
+    const uint32_t last = (hi - 1u) & ~0xFFFu;
+    for (uint32_t p = lo & ~0xFFFu;; p += 0x1000u) {
+        (void)zz_ap_hold((p < lo ? lo : p) - g_zz9000_regbase);
+        if (p == last)
+            break;
+    }
+}
+
 #endif /* EMU68_A3D */

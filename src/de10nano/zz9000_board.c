@@ -303,6 +303,10 @@ int zz9000_vram_window(uint32_t *lo, uint32_t *hi)
     return 1;
 }
 
+#ifdef EMU68_A3D
+void zz9000_vram_fence(uint32_t lo, uint32_t hi);
+#endif
+
 int zz9000_vram_dma(uint32_t guest, uint32_t len, uint32_t *phys, uintptr_t *maint)
 {
     uint32_t lo, hi;
@@ -315,9 +319,8 @@ int zz9000_vram_dma(uint32_t guest, uint32_t len, uint32_t *phys, uintptr_t *mai
     how = "nothing to fence (empty)";
     if (len)
     {
-        extern void a3d_fw_fence_dma(uint32_t lo, uint32_t hi);
         {
-            a3d_fw_fence_dma(guest, guest + len);
+            zz9000_vram_fence(guest, guest + len);
             how = "fenced";
         }
     }

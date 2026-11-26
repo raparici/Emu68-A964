@@ -14,7 +14,7 @@ The root of the tree is the ARMv7 firmware. Emu68 itself, with its AArch64 trans
 is carried unchanged under [`a64/`](a64/) (upstream master `0ba3a89`, v1.1.0-beta.1), so both
 translators live in one repository.
 
-This tree is Emu68-A964 0.9.354 (the image still identifies itself as `Emu68A9`). OMMX, the vector extension of the instruction set, has its
+This tree is Emu68-A964 0.9.355 (the image still identifies itself as `Emu68A9`). OMMX, the vector extension of the instruction set, has its
 own document: [OMMX.md](OMMX.md).
 
 ## What runs where
