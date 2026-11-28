@@ -240,6 +240,9 @@ typedef struct a3d_stats_t
     uint32_t park_finishes;     /* parked work finished early: a CPU touch, a 2D fence, an eviction            */
     uint32_t priv_guard_waits;  /* a set or a fill for one target waited for another target's present          */
     uint32_t display_waits;     /* a set waited for a deferred flip away from its target (a3d_display_guard)    */
+#ifdef BIGMIG_DE25
+    uint32_t tex_range;         /* record axes moved by an integer: RasterIX's rule would have wrapped them (a3d_draw.c) */
+#endif
     uint32_t fab_c32_sets;      /* sets the GPU rendered with CTRL.C32: a 32-bit target in place (core r33+)     */
     uint32_t zs_cond;           /* depth COMMITs a frame's last set marked conditional                            */
     uint32_t zs_sets;           /* sets named in the GPU's ZSKIP: the next frame cleared depth before reading it  */
@@ -269,6 +272,12 @@ extern a3d_stats_t a3d_cnt;
 #define A3D_B117_BSS    __attribute__((section(".bss.~b117")))
 #define A3D_B117_RODATA __attribute__((section(".b117_tail_rodata")))
 #define A3D_B117_HOLE(name, sec) __attribute__((section(sec), used)) static const uint32_t name[10] = { 0 }
+#elif defined(BIGMIG_DE25)
+/* the DE25 build: no placement */
+#define A3D_B117_TEXT
+#define A3D_B117_BSS
+#define A3D_B117_RODATA
+#define A3D_B117_HOLE(name, sec) typedef int name##_unused
 #else
 #define A3D_B117_TEXT   __attribute__((noinline))
 #define A3D_B117_BSS

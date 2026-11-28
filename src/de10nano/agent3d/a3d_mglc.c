@@ -377,6 +377,12 @@ static uint64_t mglc_submit(a3d_ctx *c, uint32_t d0, uint32_t a1)
     const int32_t e = a3d_pass_ensure(c);
     if (e != W3D_SUCCESS)
         return (uint32_t)e;
+#ifdef BIGMIG_DE25
+    {
+        extern void a3d_plat_mglc_release(uint64_t res);
+        a3d_plat_mglc_release(W3D_SUCCESS | ((uint64_t)n << 32));
+    }
+#endif
     mgl_current = m->gl;
     const uint32_t f = d0 >> 24;
     const int ok = mgl_m2b_replay(m->gl, g_mglc_buf, n, (f & A3D_MGLC_F_SWAP) ? MGL_M2B_SWAP : 0u);

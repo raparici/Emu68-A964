@@ -11,6 +11,8 @@
 #include "a3d_bin.h"
 #if defined(__arm__) && !defined(__APPLE__) && !defined(A3D_HEAP_LIB68K)
 #define A3D_B117_TEXT   __attribute__((section(".b117_tail_text"), noinline))
+#elif defined(BIGMIG_DE25)
+#define A3D_B117_TEXT                   /* the DE25 build: no placement */
 #else
 #define A3D_B117_TEXT   __attribute__((noinline))
 #endif

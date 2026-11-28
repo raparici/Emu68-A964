@@ -12,6 +12,9 @@
 #ifdef EMU68_UAESND
 #include "uaesnd_card.h"
 #endif
+#ifdef BIGMIG_DE25
+extern void (*ps_write_16)(unsigned int address, unsigned int data);
+#endif
 
 volatile uint32_t g_uaesnd_active;
 
@@ -127,12 +130,16 @@ void uaesnd_tick(void)
             if (g_uaesnd_defer_inject) {
                 pending_inject = 1;             /* the in-blit law, if ever on */
             } else {
+#ifndef BIGMIG_DE25
                 extern void ps_write_16(unsigned int, unsigned int);
+#endif
                 ps_write_16(0x00DFF09Cu, 0xA000u);
             }
         } else if (!g_uaesnd_defer_inject && pending_inject) {
             pending_inject = 0;
+#ifndef BIGMIG_DE25
             extern void ps_write_16(unsigned int, unsigned int);
+#endif
             ps_write_16(0x00DFF09Cu, 0xA000u);
         }
         }

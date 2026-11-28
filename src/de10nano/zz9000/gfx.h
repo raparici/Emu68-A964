@@ -101,20 +101,20 @@ void *get_color_conversion_table(int index);
 #define SWAP16(a) a = __builtin_bswap16(a)
 #define SWAP32(a) a = __builtin_bswap32(a)
 
-#ifdef __ARMEB__
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define GFX_CMASK16(cm) ((uint16_t)__builtin_bswap16((uint16_t)((uint32_t)(cm) >> 16)))
 #else
 #define GFX_CMASK16(cm) ((uint16_t)(cm))
 #endif
 
-#ifdef __ARMEB__
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define GFX_PAL16(e) ((uint16_t)((uint32_t)(e) >> 16))
 #else
 #define GFX_PAL16(e) ((uint16_t)(e))
 #endif
 
 #ifndef GFX_RGB24_MASK
-#ifdef __ARMEB__
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define GFX_RGB24_MASK 0xFFFFFF00u
 #else
 #define GFX_RGB24_MASK 0x00FFFFFFu

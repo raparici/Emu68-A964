@@ -41,6 +41,14 @@ void zzrow_copy_masked_scalar(uint8_t *dst, const uint8_t *src, uint32_t count, 
 void zzrow_copy_masked_rev_scalar(uint8_t *dst, const uint8_t *src, uint32_t count, uint8_t mask);
 void zzrow_blit_keyed_scalar(uint8_t *dst, const uint8_t *src, uint32_t count, uint8_t key);
 
+#elif defined(BIGMIG_DE25) && defined(__aarch64__) && defined(BM25_ZZROW_FAST) && BM25_ZZROW_FAST
+#define ZZROW_LINKAGE static inline
+#define ZZROW_NAME(n) n##_scalar
+#include "gfx_rows_scalar.h"
+#undef ZZROW_LINKAGE
+#undef ZZROW_NAME
+#include "gfx_rows_a64.h"
+
 #else /* !GFX_ROWS_NEON_ACTIVE - scalar bodies inline, no extra objects */
 
 #define ZZROW_LINKAGE static inline

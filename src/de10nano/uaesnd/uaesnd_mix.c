@@ -10,10 +10,19 @@
 #include "uaesnd_card.h"
 #include "uaesnd_ring.h"
 #include "amiga_memmap.h"
+#if !defined(BIGMIG_DE25)
 #include <support.h>
+#endif
+#ifdef BIGMIG_DE25
+extern unsigned int (*ps_read_8)(unsigned int address);
+extern unsigned int (*ps_read_32)(unsigned int address);
+uint32_t bm25_cpuram_phys(uint32_t m68k, uint32_t len);     /* de25_cpuram.c */
+#endif
 
+#ifndef BIGMIG_DE25
 extern unsigned ps_read_8(unsigned addr);
 extern unsigned ps_read_32(unsigned addr);
+#endif
 static inline int g_is_chip(uint32_t a) { return a < 0x00200000u; }
 static uint32_t g_chip_line = 0xFFFFFFFFu, g_chip_val;
 static inline uint8_t g_rd8(uint32_t a)
@@ -23,6 +32,10 @@ static inline uint8_t g_rd8(uint32_t a)
         if (base != g_chip_line) { g_chip_line = base; g_chip_val = ps_read_32(base); }
         return (uint8_t)(g_chip_val >> (24u - 8u * (a & 3u)));
     }
+#ifdef BIGMIG_DE25
+    if (!bm25_cpuram_phys(a, 1))
+        return 0;
+#endif
     return *(const volatile uint8_t *)(uintptr_t)a;
 }
 

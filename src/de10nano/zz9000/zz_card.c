@@ -14,6 +14,10 @@
 extern void arm_flush_cache(uintptr_t addr, uint32_t length);
 static void zz_flush_rect_b(struct zz_card *c, uint32_t fb_off, uint32_t pitch_b,
                             uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t bpp);
+#ifdef BIGMIG_DE25
+uint64_t bm25_zz_clean_rows(uintptr_t first, uint32_t pitch, uint32_t row_b, uint32_t h, uintptr_t limit);
+#define ZZ_CLEAN_ROWS_GAP   128u    /* a gap of two lines or more after each row: the rows alone are walked */
+#endif
 #include "gfx.h"
 #include "zz_queue.h"
 
@@ -56,7 +60,7 @@ static inline void zz_wr_be32(void *p, uint32_t v)
 /* m68k pen ULONG -> the engine's expected register value on THIS host */
 static inline uint32_t zz_pen_val(uint32_t m68k, unsigned cm)
 {
-#ifdef __ARMEB__
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     return (cm == ZZ_CM_8BIT) ? (m68k << 24) : m68k;
 #else
     return __builtin_bswap32(m68k);
@@ -581,6 +585,10 @@ static void zz_dcache_flush_all(void)
 static void zz_flush_rect_b(struct zz_card *c, uint32_t fb_off, uint32_t pitch_b,
                             uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t bpp)
 {
+#ifdef ZZ_VRAM_NONCACHEABLE
+    (void)c; (void)fb_off; (void)pitch_b; (void)x; (void)y; (void)w; (void)h; (void)bpp;
+    return;
+#endif
     if (!w || !h || !bpp)
         return;
     uint64_t off = (uint64_t)fb_off + (uint64_t)y * pitch_b + (uint64_t)x * bpp;
@@ -591,6 +599,18 @@ static void zz_flush_rect_b(struct zz_card *c, uint32_t fb_off, uint32_t pitch_b
         end = c->backing;
     if (end <= off)
         return;
+#ifdef BIGMIG_DE25
+    const uint64_t zr_rowb = (uint64_t)w * bpp;
+#if defined(BM25_ZZROW_FAST) && BM25_ZZROW_FAST
+    if (h > 1u && (uint64_t)pitch_b >= zr_rowb + ZZ_CLEAN_ROWS_GAP) {
+        bm25_zz_clean_rows((uintptr_t)c->vram + (uintptr_t)off, pitch_b, (uint32_t)zr_rowb, h,
+                           (uintptr_t)c->vram + (uintptr_t)end);
+    } else
+#endif
+    {
+        arm_flush_cache((uintptr_t)c->vram + off, (uint32_t)(end - off));
+    }
+#else /* !BIGMIG_DE25 */
 #ifdef ZZ_FLUSH_ALL_BYTES
     if (end - off >= ZZ_FLUSH_ALL_BYTES)
     {
@@ -599,6 +619,7 @@ static void zz_flush_rect_b(struct zz_card *c, uint32_t fb_off, uint32_t pitch_b
     else
 #endif
         arm_flush_cache((uintptr_t)c->vram + off, (uint32_t)(end - off));
+#endif /* BIGMIG_DE25 */
 }
 
 static void zz_card_blitq_exec(void *ud, const struct zz_qop *qop,

@@ -349,6 +349,11 @@ extern int disable_scsi;
 extern int beamcon0_pal_clear;
 extern int beamcon0_pal_set;
 
+#ifdef BIGMIG_DE25
+int bm25_z3_write(uint32_t far, uint64_t value, int size);
+int bm25_z3_read(uint32_t far, uint64_t *value, int size);
+#endif
+
 int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     D(kprintf("[JIT:SYS] SYSWriteValToAddr(0x%x, %d, %p)\n", value, size, far));
@@ -409,6 +414,12 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     if (far >= 0xff000000) {
         kprintf("Z3 write access with far %08x, size %d, value %08x\n", far, size, value);
     }
+
+#ifdef BIGMIG_DE25
+    if (far >= 0x1000000 && bm25_z3_write(far, value, size)) {
+        return 1;
+    }
+#endif
 
     if (far >= 0x1000000) {
         return 1; // Unmapped Z3 address
@@ -542,6 +553,12 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
             return 1;
         }
     }
+
+#ifdef BIGMIG_DE25
+    if (far >= 0x1000000 && bm25_z3_read(far, value, size)) {
+        return 1;
+    }
+#endif
 
     if (far >= 0x1000000) {
         // Unmapped Z3 address
@@ -2242,6 +2259,15 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
     cpu_id &= 3;
+
+#ifdef BIGMIG_DE25
+    if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
+    {
+        extern int bm25_a3d_prot_fault(uint64_t esr, uint64_t far, uint64_t elr);
+        if (bm25_a3d_prot_fault(esr, far, elr))
+            return;
+    }
+#endif
 
     if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
     {

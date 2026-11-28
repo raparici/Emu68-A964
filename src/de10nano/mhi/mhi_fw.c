@@ -19,7 +19,14 @@
 #endif
 
 /* ---- firmware seam / cache helpers (provided by the port) ------------------ */
+#ifdef BIGMIG_DE25
+extern unsigned int (*ps_read_16)(unsigned int address);
+uint32_t bm25_cpuram_phys(uint32_t m68k, uint32_t len);
+#define MHI_DMB() asm volatile("dmb ish" ::: "memory")
+#else
 extern unsigned ps_read_16(unsigned addr);      /* chip-RAM read via the seam   */
+#define MHI_DMB() asm volatile("dmb" ::: "memory")
+#endif
 
 /* ---- tunables -------------------------------------------------------------- */
 #define MHI_OUT_HZ      48000u       /* uaesnd mixes at 48 kHz (uaesnd_mix.c)    */
@@ -76,6 +83,12 @@ static void mhi_recompute_gains(void)
 static void mhi_read_src(uint8_t *dst, uint32_t gaddr, uint32_t n)
 {
     if (gaddr >= MHI_CHIP_LIMIT) {
+#ifdef BIGMIG_DE25
+        if (!bm25_cpuram_phys(gaddr, n)) {
+            memset(dst, 0, n);
+            return;
+        }
+#endif
         memcpy(dst, (const void *)(uintptr_t)gaddr, n);
         return;
     }
@@ -112,7 +125,7 @@ static void mhi_session_reset(void)
     mhi_ctl[MHI_CTRL_PAUSED    / 4] = 0u;
     mhi_ctl[MHI_CTRL_EPOCH_SRC / 4] = M.src_prod;
     mhi_ctl[MHI_CTRL_FW_REV    / 4] = MHI_CTRL_FW_REV_VAL;
-    asm volatile("dmb" ::: "memory");
+    MHI_DMB();
     mhi_ctl[MHI_CTRL_EPOCH   / 4] = M.epoch;
 }
 
@@ -126,9 +139,9 @@ static uint32_t mhi_played_view(void)
 {
     uint32_t e = M.epoch, played;
     if (mhi_ctl[MHI_CTRL_PLAYED_EPOCH / 4] != e) return 0u;
-    asm volatile("dmb" ::: "memory");
+    MHI_DMB();
     played = mhi_ctl[MHI_CTRL_PLAYED / 4];
-    asm volatile("dmb" ::: "memory");
+    MHI_DMB();
     if (mhi_ctl[MHI_CTRL_PLAYED_EPOCH / 4] != e) return 0u;
     return played;
 }

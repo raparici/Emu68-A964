@@ -859,7 +859,7 @@ void p2c_rect(int16_t sx, int16_t sy, int16_t dx, int16_t dy, int16_t w, int16_t
 				if (cur_bit == 0x80 && x + 8 <= rect_x2) {
 					uint64_t pixels = p2c_decode_8pixels(pp, planes, layer_mask,
 						cur_byte, invert_planar);
-#ifdef __ARMEB__
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 					pixels = __builtin_bswap64(pixels);
 #endif
 					__builtin_memcpy(dst + x, &pixels, sizeof(pixels));

@@ -1,0 +1,42 @@
+/*
+    Copyright © 2026 Ruben Aparicio (@raparici)
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+/* DE25-Nano: the same device tree without the seam, for a first launch with any core loaded. */
+
+/dts-v1/;
+
+/ {
+	compatible = "raparici,bigmig-de25";
+	model = "BigMig DE25-Nano (Emu68 on A76 #0, AMP with Linux) - no seam";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	chosen {
+		bootargs = "";
+	};
+
+	memory@9dc00000 {
+		device_type = "memory";
+		reg = <0x9dc00000 0x22400000>;
+	};
+
+	emu68 {
+		m68k-jit-size = <64>;
+	};
+
+	bigmig {
+		compatible = "raparici,bigmig-de25";
+		contract = <0x9d800000 0x00100000>;
+		stage-rom = <0x9d900000 0x00080000>;
+		stage-extrom = <0x9d980000 0x00080000>;
+		fast-z3 = <0x9dc00000 0x10000000>;
+		fast-z3b = <0xadc00000 0x04000000>;
+		gicr = <0x1d0a0000 0x00020000>;
+		gicd = <0x1d000000 0x00010000>;
+	};
+};

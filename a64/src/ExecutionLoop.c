@@ -442,7 +442,12 @@ void MainLoop()
         uint32_t cacr;
         __asm__ volatile("mov %w0, "REG_CACR_ASM:"=r"(cacr));
 
+#ifdef BIGMIG_DE25
+        extern uint32_t bm25_jit_ie_mask;
+        if (likely(cacr & bm25_jit_ie_mask))
+#else
         if (likely(cacr & CACR_IE))
+#endif
         {
             /* The last PC is the same as currently set PC? */
             if (LastPC == PC)
@@ -527,6 +532,15 @@ void MainLoop()
 
             /* Save context since C code will be called */
             M68K_SaveContext(ctx);
+
+#ifdef BIGMIG_DE25
+            {
+                extern volatile uint32_t bm25_jit_flush_req;
+                extern void bm25_jit_flush_service(void);
+                if (unlikely(bm25_jit_flush_req))
+                    bm25_jit_flush_service();
+            }
+#endif
 
             /* Find the unit */
             node = FindUnitNoLRU();

@@ -4,18 +4,35 @@ Emu68-A964 is **[Emu68](https://github.com/michalsc/Emu68), Michal Schulz's 68k 
 recompiler**, with an ARMv7 (armhf) back-end. It is the CPU of
 [BigMig](https://github.com/raparici/BigMig-Emu68A9), an Amiga core for MiSTer: it runs bare metal
 on the second Cortex-A9 core of the DE10-Nano's Cyclone V SoC, while MiSTer's Linux and its Main
-program run on the first core and the Minimig chipset runs in the FPGA.
+program run on the first core and the Minimig chipset runs in the FPGA. On the DE25-Nano (Agilex 5)
+BigMig runs Emu68's own AArch64 translator the same way, on one of its Cortex-A76 cores, with the
+board layer in [`de25/`](de25/README.md).
 
 Everything here starts from Emu68: its translator, its m68k instruction handlers, its register
 allocator, its FPU and its board model. Emu68-A964 is a fork of it, made at upstream commit
 `b100dbd`, and it keeps Emu68's structure, names and licence. Thank you, Michal.
 
 The root of the tree is the ARMv7 firmware. Emu68 itself, with its AArch64 translator and targets,
-is carried unchanged under [`a64/`](a64/) (upstream master `0ba3a89`, v1.1.0-beta.1), so both
-translators live in one repository.
+is carried under [`a64/`](a64/) (upstream master `0ba3a89`, v1.1.0-beta.1) with a few fixes, which
+will go back to upstream, and the hooks the DE25-Nano build attaches to. Both translators live in
+one repository.
 
-This tree is Emu68-A964 0.9.372 (the image still identifies itself as `Emu68A9`). OMMX, the vector extension of the instruction set, has its
+This tree is Emu68-A964 0.9.374 (the image still identifies itself as `Emu68A9`). OMMX, the vector extension of the instruction set, has its
 own document: [OMMX.md](OMMX.md).
+
+## New: OMMX2
+
+OMMX2 is the second revision of OMMX, BigMig's open vector extension of the 68k:
+
+- sixteen 128-bit vector registers;
+- every operation in two widths, `.D` (64-bit) and `.Q` (128-bit);
+- a single-precision float group;
+- `OIDENT` reports version 2, and `ONCALL` is unchanged.
+
+It runs today on the DE25-Nano's Cortex-A76 ([ommx2/](ommx2/README.md)). The DE10-Nano keeps OMMX,
+and OMMX2 on its Cortex-A9 is the next step. A guest program written for OMMX2 already assembles
+for both boards from one source (`ommx2/gen/ommx2.i`). An F-line word that is not OMMX2 still
+raises the 68k's own Line-F trap, as on a plain 68k.
 
 ## What runs where
 
@@ -26,7 +43,8 @@ own document: [OMMX.md](OMMX.md).
 | core #0 (Linux) | MiSTer's Main: the OSD, disks and files, video scan-out, sound output, Ethernet, and MP3 decoding for the firmware's cards |
 
 The firmware reaches the chipset through an AXI bridge into the FPGA (the *seam*), and it shares a
-few pages of memory with the Main for settings, status and the data rings of the cards.
+few pages of memory with the Main for settings, status and the data rings of the cards. The
+DE25-Nano firmware is built the same way around `a64/`; its 3D engine runs on the second A76 core.
 
 ## Components
 
@@ -50,6 +68,8 @@ that line names the component (for example `OMMX:`, `ZZ9000:`, `BigMig 3Dx2:`).
 | **bigmigHD.device** | a Zorro III autoconfig board whose boot ROM delivers `bigmigHD.device`, the hard-disk driver for the HDF images the Main serves, and its doorbell | `src/de10nano/bigmighd_board.c`, `bigmighd_rom.h` |
 | **FPU resident (FPU ROM)** | a Zorro III board whose ROM holds a resident that patches the math libraries to run on the 68882 under the 68040 and 68060 personalities | `src/de10nano/fpresident/`, `src/de10nano/fpresident_board.c` |
 | **devicetree.resource** | a Zorro III board that delivers Emu68's `devicetree.resource` to the guest (off unless the Main asks for it) | `src/de10nano/dtree_board.c` |
+| **DE25-Nano board layer** | the DE25-Nano firmware around `a64/`: start-up beside Linux, the seam bus, the interrupt tick, the Zorro boards (fast RAM, hard disks, ZZ9000, sound, FPU ROM, devicetree.resource), the 3D engine on the second A76 core; it builds the shared card models and 3D engine of `src/de10nano/` with their AArch64 paths | `de25/` (see [de25/README.md](de25/README.md)) |
+| **OMMX2** | OMMX's second revision (DE25-Nano; DE10-Nano next): sixteen 128-bit registers, two widths, a float group; attached to `a64/` through linker wraps | `ommx2/` (see [ommx2/README.md](ommx2/README.md)) |
 
 ## Building
 
@@ -88,6 +108,9 @@ the date.
 The image goes to `/media/fat/linux/Emu68.img` on the MiSTer SD card, next to the BigMig core.
 Firmware and core are released and tested together: use the firmware of the same BigMig release.
 
+The DE25-Nano firmware is built from `a64/` with `aarch64-none-elf`: see
+[de25/README.md](de25/README.md).
+
 ## Targets
 
 | `TARGET` | State |
@@ -96,7 +119,7 @@ Firmware and core are released and tested together: use the firmware of the same
 | `zynq7000` | Cortex-A9 Zynq-7000 boards, such as the Z3660 and the ZZ9000: planned |
 | `raspi` | inherited from Emu68 (ARMv7) and not tested here |
 | `raspi64`, `pbpro`, `rockpro64`, `virt` | AArch64: Emu68 itself, in `a64/` (its own CMake project and README) |
-| `de25nano` | DE25-Nano (Agilex 5, AArch64): planned, on top of `a64/` |
+| DE25-Nano | BigMig on the DE25-Nano (Agilex 5, Cortex-A76): `a64/`'s `virt` target with the board layer `de25/` (see [de25/README.md](de25/README.md)) |
 
 Ports to other Cortex-A9 boards, starting with the Zynq-7000, are welcome: fork this repository and send pull requests.
 
@@ -124,7 +147,7 @@ Each file carries its own licence header; the licence texts are in `LICENSE` and
 
 | Part | Licence |
 |---|---|
-| Emu68 (including `a64/`, upstream's tree), and most of the port (JIT additions, armhf back-end, DE10-Nano platform, OMMX, the 3D engine and its GL core, bigmigHD.device board and ROM, FPU resident) | MPL-2.0 (`LICENSE`) |
+| Emu68 (including `a64/`, upstream's tree), and most of the port (JIT additions, armhf back-end, DE10-Nano platform, OMMX, the 3D engine and its GL core, bigmigHD.device board and ROM, FPU resident, the DE25-Nano board layer, OMMX2) | MPL-2.0 (`LICENSE`) |
 | Some files of the port (part of `emit/`, `shims/` and `superinc/`, `src/armhf/RA_nofp.c`, MHI, the devicetree.resource board, `uaesnd_inject.h`) | MIT (`LICENSES/MIT.txt`) |
 | The ZZ9000 card model, after MNT Research's ZZ9000OS (Lucie L. Hartmann, MNT Research GmbH; Dimitris Panokostas); some of its files are ZZ9000OS's own | GPL-3.0-or-later (`LICENSES/GPL-3.0.txt`) |
 | uaesnd, the card model of WinUAE's UAESND board | GPL-3.0-or-later |
@@ -142,8 +165,8 @@ available under its own licence on its own.
 
 ## Credits
 
-* **Michal Schulz**: Emu68, which this is and which `a64/` carries as it is; and `brcm-sdhc.device`, which `bigmigHD.device` is
-  derived from.
+* **Michal Schulz**: Emu68, which this is and which `a64/` carries with the small fixes and board hooks this
+  release needs; and `brcm-sdhc.device`, which `bigmigHD.device` is derived from.
 * **Apollo Team**: AMMX, which OMMX contains (*AC68080 Programmer's Reference Manual*).
 * **MNT Research (Lucie L. Hartmann) and Dimitris Panokostas**: the ZZ9000 card and ZZ9000OS, whose model is here.
 * **Toni Wilen**: WinUAE's UAESND board, whose model is here.

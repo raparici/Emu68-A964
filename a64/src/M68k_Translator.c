@@ -572,6 +572,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
     }
 
     if (orig_m68kcodeptr != ctx.tc_M68kCodePtr) inner_loop = FALSE;
+#ifdef BIGMIG_DE25
+    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_INLOOP) inner_loop = FALSE;
+#endif
 
     uint32_t *out_code = ctx.tc_CodePtr;
     uint32_t *tmpptr = ctx.tc_CodePtr;
