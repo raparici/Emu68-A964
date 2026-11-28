@@ -274,3 +274,4 @@
     X(202, void,            GLColorMaterial,             (GLcontext context, GLenum e1, GLenum e2)) \
     X(203, void,            GLTexEnvfv,                  (GLcontext context, GLenum e1, GLenum e2, const GLfloat *p3)) \
     X(204, void,            GLNormal3fv,                 (GLcontext context, GLfloat *p1)) \
+

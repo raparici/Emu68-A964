@@ -163,3 +163,4 @@
     X(150, void,          GLReadBuffer,                (GLcontext context, GLenum e1)) \
     X(151, void *,        MGLCreateContextFromWindow,  (struct Window *p1)) \
     X(152, void *,        MGLCreateContextFromBitMap,  (struct BitMap *p1)) \
+

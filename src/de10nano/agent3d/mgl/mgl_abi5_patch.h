@@ -59,3 +59,4 @@
     X(136, GLLineWidth, a5_GLLineWidth) \
     X(141, GLEdgeFlag, a5_GLEdgeFlag) \
     X(204, GLNormal3fv_a5, a5_GLNormal3fv) \
+
