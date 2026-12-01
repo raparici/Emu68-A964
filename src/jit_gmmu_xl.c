@@ -32,8 +32,12 @@ uint32_t  g_gmmu_xl_max;            /* bytes from there that can hold it        
 uint32_t  g_gmmu_unit_lo = 0xFFFFFFFFu, g_gmmu_unit_hi;  /* where tables were stored: the abort scan's bounds */
 static int      xl_on;
 static uint32_t xl_page_ok;         /* the last page this unit found mapped (+1), 0 = none     */
+static uint32_t *xl_chk;            /* this unit's space check (two spaces), 0 = none          */
+static int      xl_neutral;
+uint32_t g_gmmu_n1[5];              /* neutral, space-bound, cut, last bound PC, last cut page  */
 
 int gmmu_probe(uint32_t la);        /* src/armhf/guest_mmu.c: the guest's translation exists   */
+int gmmu_page_same(uint32_t la);
 
 const struct gmmu_ftab *gmmu_xl_live(void)
 {
@@ -48,6 +52,8 @@ void gmmu_xl_begin(uint32_t *code_base, uint32_t max_bytes)
     xl_tab.n = 0;
     xl_on = g_gmmu_active != 0;
     xl_page_ok = 0;
+    xl_chk = 0;
+    xl_neutral = 0;
 }
 
 int gmmu_xl_insn(uint16_t *pc, uint32_t arm_off, uint32_t insn_count)
@@ -57,7 +63,20 @@ int gmmu_xl_insn(uint16_t *pc, uint32_t arm_off, uint32_t insn_count)
     if (xl_tab.n >= GMMU_XL_MAX)
         return GMMU_XL_STOP;
     uint32_t la = (uint32_t)(uintptr_t)pc;
-    int ok = (xl_page_ok == (la >> 12) + 1u) || gmmu_probe(la);
+    int newpage = xl_page_ok != (la >> 12) + 1u;
+    int ok = !newpage || gmmu_probe(la);
+    if (xl_chk && ok && newpage) {
+        if (xl_tab.n == 0) {
+            if (gmmu_page_same(la)) {
+                xl_neutral = 1;
+                xl_chk[2] = b_cc(ARM_CC_AL, GMMU_XL_CHECK_WORDS - 2);         /* beq -> b: the prologue in either space */
+                g_gmmu_n1[0]++;
+            } else { g_gmmu_n1[1]++; g_gmmu_n1[3] = la; }
+        } else if (xl_neutral && !gmmu_page_same(la)) {
+            g_gmmu_n1[2]++; g_gmmu_n1[4] = la;
+            return GMMU_XL_STOP;
+        }
+    } else if (xl_chk && !ok && xl_tab.n == 0) { g_gmmu_n1[1]++; g_gmmu_n1[3] = la; }
     if (ok) {
         if (xl_page_ok != (la >> 12) + 1u) gmmu_code_mark(la);
         xl_page_ok = (la >> 12) + 1u;
@@ -123,6 +142,7 @@ uint32_t *gmmu_xl_emit_check(uint32_t *ptr)
     uint32_t asid = gmmu_xl_space();
     if (!asid || GMMU_NEG_CHECK)
         return ptr;
+    xl_chk = ptr;
     *ptr++ = INSN_TO_LE(GMMU_XL_CHECK0);                                       /* mrc p15,0,ip,c13,c0,1     */
     *ptr++ = INSN_TO_LE(0xE35C0000u | asid);                                   /* cmp ip, #asid             */
     *ptr++ = b_cc(ARM_CC_EQ, GMMU_XL_CHECK_WORDS - 2);                         /* beq the prologue          */
@@ -153,7 +173,7 @@ static uint32_t *emit_switch(uint32_t *ptr, uint8_t i, uint8_t t1, uint8_t t2)
 
 uint32_t *gmmu_xl_emit_to_super(uint32_t *ptr)
 {
-    if (gmmu_xl_space() != GMMU_ASID_U || GMMU_NEG_TOSUPER)
+    if ((gmmu_xl_space() != GMMU_ASID_U && !xl_neutral) || GMMU_NEG_TOSUPER)
         return ptr;
     uint8_t i = RA_AllocARMRegister(&ptr), t1 = RA_AllocARMRegister(&ptr), t2 = RA_AllocARMRegister(&ptr);
     *ptr++ = mov_immed_u8(i, 0);
@@ -164,7 +184,7 @@ uint32_t *gmmu_xl_emit_to_super(uint32_t *ptr)
 
 uint32_t *gmmu_xl_emit_moves(uint32_t *ptr, int dfc, int back)
 {
-    if (gmmu_xl_space() != GMMU_ASID_S)
+    if (gmmu_xl_space() != GMMU_ASID_S && !xl_neutral)   /* (privileged: a neutral unit reaches it only in S) */
         return ptr;
     uint8_t i = RA_AllocARMRegister(&ptr), t1 = RA_AllocARMRegister(&ptr), t2 = RA_AllocARMRegister(&ptr);
     if (back)

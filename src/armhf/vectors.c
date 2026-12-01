@@ -288,6 +288,13 @@ static int emu68_input_shim = 1;
 
 #ifdef EMU68_GUEST_MMU
 uint32_t g_gmmu_dabt_la;
+void SYSDataAbortHandler_fv(uint32_t *regs);
+void SYSDataAbortHandler(uint32_t *regs)
+{
+    SYSDataAbortHandler_fv(regs);
+    gmmu_fwview_leave();
+}
+#define SYSDataAbortHandler SYSDataAbortHandler_fv
 #endif
 void SYSDataAbortHandler(uint32_t *regs)
 {
@@ -309,6 +316,7 @@ void SYSDataAbortHandler(uint32_t *regs)
         }
         if (g == GMMU_ABT_DONE)        /* phase 2: a 68k access fault was delivered; regs[] leave the unit */
             return;
+        gmmu_fwview_enter();           /* the rest on the firmware view (include/guest_mmu.h) */
     }
 #endif
 

@@ -17,7 +17,7 @@ is carried under [`a64/`](a64/) (upstream master `0ba3a89`, v1.1.0-beta.1) with 
 will go back to upstream, and the hooks the DE25-Nano build attaches to. Both translators live in
 one repository.
 
-This tree is Emu68-A964 0.9.374 (the image still identifies itself as `Emu68A9`). OMMX, the vector extension of the instruction set, has its
+This tree is Emu68-A964 0.9.377.2 (the image still identifies itself as `Emu68A9`). OMMX, the vector extension of the instruction set, has its
 own document: [OMMX.md](OMMX.md).
 
 ## New: OMMX2

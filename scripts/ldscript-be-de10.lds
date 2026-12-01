@@ -171,6 +171,8 @@ SECTIONS
         __b117_start = .;
         *(.b117_tail_text)
         *(.b117_tail_rodata)
+        *(.ptc_tail_text)
+        *(.ptc_tail_data)
         __b117_end = .;
         . = __mglc_start + 0x4947C;
         *(.b162_tail_text)

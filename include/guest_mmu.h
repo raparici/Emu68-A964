@@ -77,6 +77,8 @@ int  gmmu_service(struct M68KState *m68k, uint32_t rq);
 #define GMMU_ABT_RETRY    1      /* a mapping was installed: re-execute the faulting instruction     */
 #define GMMU_ABT_DONE     2
 int  gmmu_abort(uint32_t *dfar, uint32_t dfsr, int is_write, uint32_t *regs);
+void gmmu_fwview_enter(void);
+void gmmu_fwview_leave(void);
 
 struct gmmu_frec {
     uint32_t arm_off;      /* word offset of its first ARM instruction in the unit's code     */

@@ -47,6 +47,9 @@ static uint16_t *gmmu_l2_of;              /* the space being filled: section -> 
 static uint32_t *gmmu_l1s[2];
 static uint16_t gmmu_l2of_tab[2][4096];
 static uint32_t gmmu_split;               /* SRP != URP: two spaces                                         */
+static uint32_t gmmu_resv_alias;          /* a page filled from a protectable window's megabyte since the last wipe */
+int a3d_fw_prot_window_has(uint32_t a) __attribute__((weak));   /* src/de10nano/agent3d/a3d_fw_prot.c (A3D builds) */
+static inline int fill_in_window(uint32_t pa) { return a3d_fw_prot_window_has && a3d_fw_prot_window_has(pa); }
 static int      gmmu_walk_super = 1;      /* the space the current fill walks (set by cur_space)            */
 struct gmmu_sw  g_gmmu_sw[2];             /* what a switch to each space writes (the emitted switches read it) */
 static uint32_t gmmu_resv[4096 / 32];
@@ -130,10 +133,49 @@ static int phys_desc(uint32_t pa, int ro, uint32_t *desc, int *boot_ro)
     return 0;
 }
 
+#ifdef DE10NANO
+#define PTC_TEXT __attribute__((noinline, section(".ptc_tail_text")))
+#define PTC_DATA __attribute__((section(".ptc_tail_data")))
+#else
+#define PTC_TEXT __attribute__((noinline))
+#define PTC_DATA
+#endif
+#define PTC_N 16u
+static struct { uint32_t key, pa, gen; } ptc[PTC_N] PTC_DATA;
+static uint32_t ptc_gen PTC_DATA = 1u;
+static PTC_TEXT void ptc_flush(void) { ptc_gen++; }
+static inline uint32_t ptc_key(uint32_t la, uint32_t super) { return (la & 0xFFFFF000u) | (super ? 2u : 0u) | 1u; }
+static PTC_TEXT void ptc_put(uint32_t la, uint32_t pa, uint32_t wp, uint32_t m)
+{
+    uint32_t i = (la >> 12) & (PTC_N - 1u);
+    ptc[i].key = ptc_key(la, gmmu_walk_super); ptc[i].pa = (pa & 0xFFFFF000u) | (wp ? 1u : 0u) | (m ? 2u : 0u); ptc[i].gen = ptc_gen;
+}
+/* a hit: *dfar = the physical address; a write needs M set and WP clear (bit 1 M, bit 0 WP) */
+static PTC_TEXT int ptc_hit(uint32_t la, int write, uint32_t *dfar)
+{
+    uint32_t i = (la >> 12) & (PTC_N - 1u);
+    if (ptc[i].key != ptc_key(la, gmmu_walk_super) || ptc[i].gen != ptc_gen || (write && (ptc[i].pa & 3u) != 2u)) return 0;
+    g_gmmu_stat.passthru++;
+    *dfar = (ptc[i].pa & 0xFFFFF000u) | (la & 0xFFFu);
+    return 1;
+}
+static uint32_t gmmu_fwv_pa PTC_DATA;     /* the physical address the last abort handed on */
+static PTC_TEXT int fwv_skip(void)
+{
+    uint32_t pa = gmmu_fwv_pa;
+    if (pa >= 0x00200000u && pa - 0x00DFF000u >= 0x200u && pa - 0x00BFD000u >= 0x2000u) return 0;
+#ifdef EMU68_UAESND
+    {   extern uint32_t g_uaesnd_staging; extern volatile uint32_t g_uaesnd_active;
+        if (g_uaesnd_staging && g_uaesnd_active) return 0; }
+#endif
+    return 1;
+}
+
 static void shadow_wipe_sp(uint32_t sp)
 {
     uint32_t *l1 = gmmu_l1s[sp];
     uint16_t *of = gmmu_l2of_tab[sp];
+    ptc_flush();
     for (uint32_t s = 0; s < 4096u; s++) {
         l1[s] = sec_reserved(s) ? mmu_table[s] : 0u;
         of[s] = 0;
@@ -143,9 +185,12 @@ static void shadow_wipe_sp(uint32_t sp)
     if (g_gmmu_active) tlb_all();
     g_gmmu_stat.resets++;
 }
+static void fwv_sync_all(void);           /* the firmware view (below) */
 static void shadow_wipe(void)
 {
     gmmu_alias_of = 0xFFFFFFFFu;
+    gmmu_resv_alias = 0;
+    fwv_sync_all();
     shadow_wipe_sp(0);
     if (gmmu_split) shadow_wipe_sp(1);
     gmmu_pool_next = 0;
@@ -210,17 +255,54 @@ static void gmmu_init(void)
 
 extern void *tlsf, *jit_tlsf;
 void M68K_InvalidateAllUnits(void);
+#define GMMU_ASID_F 3u
+#ifdef DE10NANO
+#define GMMU_L1_BYTES 49152u
+#else
+#define GMMU_L1_BYTES 32768u
+#endif
+static uint32_t *gmmu_fwv, gmmu_fwv_ttbr;
+static uint32_t gmmu_fwv_on, gmmu_fwv_saved_ttbr, gmmu_fwv_saved_asid;
+uint32_t g_gmmu_fwv_n;
+static inline uint32_t fwv_entry(uint32_t b) { return is_section(b) ? (b | (1u << 17)) : b; }
+static void fwv_sync_all(void)
+{
+    if (!gmmu_fwv) return;
+    for (uint32_t s = 0; s < 4096u; s++) gmmu_fwv[s] = fwv_entry(mmu_table[s]);
+    desc_sync(gmmu_fwv, 16384u);
+}
+void gmmu_fwview_enter(void)
+{
+    if (!g_gmmu_active || !gmmu_fwv || gmmu_fwv_on || fwv_skip()) return;
+    uint32_t t, c;
+    asm volatile("mrc p15,0,%0,c2,c0,0" : "=r"(t));
+    asm volatile("mrc p15,0,%0,c13,c0,1" : "=r"(c));
+    gmmu_fwv_saved_ttbr = t; gmmu_fwv_saved_asid = c;
+    asm volatile("mcr p15,0,%0,c13,c0,1\n\tisb\n\t"
+                 "mcr p15,0,%1,c2,c0,0\n\tisb\n\t"
+                 "mcr p15,0,%2,c13,c0,1\n\tisb" :: "r"(0), "r"(gmmu_fwv_ttbr), "r"(GMMU_ASID_F) : "memory");
+    gmmu_fwv_on = 1;
+    g_gmmu_fwv_n++;
+}
+void gmmu_fwview_leave(void)
+{
+    if (!gmmu_fwv_on) return;
+    gmmu_fwv_on = 0;
+    asm volatile("mcr p15,0,%0,c13,c0,1\n\tisb\n\t"
+                 "mcr p15,0,%1,c2,c0,0\n\tisb\n\t"
+                 "mcr p15,0,%2,c13,c0,1\n\tisb" :: "r"(0), "r"(gmmu_fwv_saved_ttbr), "r"(gmmu_fwv_saved_asid) : "memory");
+}
 static void *gmmu_l1_raw, *gmmu_l2_raw;
 static int gmmu_tables(void)
 {
     if (gmmu_l1s[0]) return 1;
-    void *a = tlsf_malloc(tlsf, 16384u + 32768u);
+    void *a = tlsf_malloc(tlsf, 16384u + GMMU_L1_BYTES);   /* + the firmware view on the DE10 */
     void *b = tlsf_malloc(tlsf, GMMU_POOL * 1024u + 1024u);
     if ((!a || !b) && jit_tlsf == tlsf) {
         if (a) tlsf_free(tlsf, a);
         if (b) tlsf_free(tlsf, b);
         M68K_InvalidateAllUnits();
-        a = tlsf_malloc(tlsf, 16384u + 32768u);
+        a = tlsf_malloc(tlsf, 16384u + GMMU_L1_BYTES);
         b = tlsf_malloc(tlsf, GMMU_POOL * 1024u + 1024u);
     }
     if (!a || !b) {
@@ -232,6 +314,11 @@ static int gmmu_tables(void)
     gmmu_l1_raw = a; gmmu_l2_raw = b;
     gmmu_l1s[0] = (uint32_t *)(((uintptr_t)a + 16383u) & ~(uintptr_t)16383u);
     gmmu_l1s[1] = gmmu_l1s[0] + 4096;
+#ifdef DE10NANO
+    gmmu_fwv = gmmu_l1s[0] + 8192;
+#endif
+    gmmu_fwv_ttbr = (uint32_t)mmu_virt2phys((uintptr_t)gmmu_fwv) | (gmmu_base_ttbr & 0x7Fu);
+    fwv_sync_all();
     gmmu_l2 = (uint32_t (*)[256])(((uintptr_t)b + 1023u) & ~(uintptr_t)1023u);
     gmmu_shadow_ttbr = (uint32_t)mmu_virt2phys((uintptr_t)gmmu_l1s[0]) | (gmmu_base_ttbr & 0x7Fu);   /* the boot table's walk attributes */
     cur_space(0u, 1);
@@ -248,8 +335,45 @@ void gmmu_unreserve(uint32_t va, uint32_t mb)
     for (uint32_t s = va >> 20; mb && s < GMMU_FW_FLOOR_SEC; s++, mb--)
         gmmu_resv[s >> 5] &= ~(1u << (s & 31));
 }
+uint32_t g_gmmu_pg_kept;                  /* page flips that kept the shadow                                  */
+void gmmu_boot_pages_changed(void)
+{
+    ptc_flush();
+    if (!g_gmmu_active) return;
+    if (gmmu_resv_alias) { gmmu_boot_changed(); return; }
+    g_gmmu_pg_kept++;
+}
+uint32_t g_gmmu_resv_refresh;             /* L1 changes served by a copy, not a wipe                          */
+void gmmu_boot_resv_changed(void)
+{
+    ptc_flush();
+    if (!g_gmmu_active) return;
+    if (gmmu_resv_alias) { gmmu_boot_changed(); return; }
+    uint32_t n = 0;
+    for (uint32_t w = 0; w < 4096u / 32u; w++) {
+        uint32_t bits = gmmu_resv[w];
+        while (bits) {
+            uint32_t s = w * 32u + (uint32_t)__builtin_ctz(bits);
+            bits &= bits - 1u;
+            for (uint32_t sp = 0; sp < 2u; sp++)
+                if (gmmu_l1s[sp][s] != mmu_table[s]) {
+                    gmmu_l1s[sp][s] = mmu_table[s];
+                    desc_sync(&gmmu_l1s[sp][s], 4u);
+                    n++;
+                }
+            if (gmmu_fwv && gmmu_fwv[s] != fwv_entry(mmu_table[s])) {
+                gmmu_fwv[s] = fwv_entry(mmu_table[s]);
+                desc_sync(&gmmu_fwv[s], 4u);
+                n++;
+            }
+        }
+    }
+    if (n) tlb_all();
+    g_gmmu_resv_refresh++;
+}
 void gmmu_boot_changed(void)
 {
+    ptc_flush();
     if (!g_gmmu_active) return;
     shadow_wipe();
 }
@@ -257,6 +381,7 @@ void gmmu_boot_changed(void)
 extern volatile uint32_t g_jit_levers_dirty;   /* the LVR1 readback carries "the guest's MMU on" (the OSD's "(L)") */
 void gmmu_off(void)
 {
+    ptc_flush();
     if (g_gmmu_active) {
         g_gmmu_active = 0;
         g_jit_levers_dirty = 1;
@@ -269,6 +394,7 @@ void gmmu_off(void)
         tlsf_free(tlsf, gmmu_l1_raw);
         tlsf_free(tlsf, gmmu_l2_raw);
         gmmu_l1 = gmmu_l1s[0] = gmmu_l1s[1] = 0;
+        gmmu_fwv = 0; gmmu_fwv_on = 0;
         gmmu_l2 = 0;
     }
 }
@@ -435,6 +561,7 @@ static int gmmu_fill(uint32_t la, int write, uint32_t *dfar)
     }
     if (w.tt) {
         uint32_t s = la >> 20, b = mmu_table[s];
+        if (fill_in_window(la)) gmmu_resv_alias = 1;              /* a section or page copy of a window */
         if (write && w.wp) { refuse(REFUSE_WP, la, 1); g_gmmu_stat.wprot++; g_gmmu_stat.last_bad_la = la; *dfar = GMMU_OPENBUS_VA | (la & 0xFFFu); }
         if (is_section(b) && gmmu_l1[s] == 0u) {
             /* the whole megabyte, as the boot table has it (write-protected if the TT says so) */
@@ -445,7 +572,11 @@ static int gmmu_fill(uint32_t la, int write, uint32_t *dfar)
         } else {
             int bro;
             uint32_t desc;
-            if (!phys_desc(la, w.wp, &desc, &bro)) { g_gmmu_stat.passthru++; *dfar = la; return GMMU_ABT_CONTINUE; }
+            if (!phys_desc(la, w.wp, &desc, &bro)) {
+                g_gmmu_stat.passthru++; *dfar = la;
+                if (!(write && w.wp)) ptc_put(la, la, w.wp, 1u);
+                return GMMU_ABT_CONTINUE;
+            }
             if (!install_page(la, desc)) return GMMU_ABT_RETRY;
             g_gmmu_stat.tt_fills++;
         }
@@ -453,7 +584,12 @@ static int gmmu_fill(uint32_t la, int write, uint32_t *dfar)
     }
     int ro = w.wp || (!w.m && !GMMU_NEG_M), bro;
     uint32_t desc;
-    if (!phys_desc(w.pa, ro, &desc, &bro)) { g_gmmu_stat.passthru++; *dfar = w.pa; return GMMU_ABT_CONTINUE; }
+    if (fill_in_window(w.pa)) gmmu_resv_alias = 1;            /* a copy the page flips would not reach */
+    if (!phys_desc(w.pa, ro, &desc, &bro)) {
+        g_gmmu_stat.passthru++; *dfar = w.pa;
+        ptc_put(la, w.pa, w.wp, w.m);
+        return GMMU_ABT_CONTINUE;
+    }
     if (!install_page(la, desc)) return GMMU_ABT_RETRY;            /* pool wiped: the retry walks again */
     if (w.page8k) {                                                /* the other 4 KB half of the 8 KB page */
         uint32_t la2 = la ^ 0x1000u, pa2 = w.pa ^ 0x1000u, d2;
@@ -474,6 +610,7 @@ static int gmmu_abort_fill(uint32_t *dfar, uint32_t dfsr, int is_write)
 {
     uint32_t la = *dfar;
     if (sec_reserved(la >> 20)) return GMMU_ABT_CONTINUE;
+    if (ptc_hit(la, is_write, dfar)) return GMMU_ABT_CONTINUE;   /* a page that only passes through (the chipset, the CIAs) */
     uint32_t fs = (dfsr & 0xFu) | ((dfsr >> 6) & 0x10u);
 
     if (fs == 0x05u || fs == 0x07u || fs == 0x01u) {
@@ -492,7 +629,7 @@ static int gmmu_abort_fill(uint32_t *dfar, uint32_t dfsr, int is_write)
             return gmmu_fill(la, is_write, dfar);
         }
         gwalk_t w;
-        if (gmmu_walk(la, 0, gmmu_walk_super, &w)) { g_gmmu_stat.passthru++; *dfar = w.pa; }
+        if (gmmu_walk(la, 0, gmmu_walk_super, &w)) { g_gmmu_stat.passthru++; *dfar = w.pa; ptc_put(la, w.pa, w.wp, w.m); }
         return GMMU_ABT_CONTINUE;
     }
     if ((fs == 0x0Du || fs == 0x0Fu) && is_write) {
@@ -504,7 +641,12 @@ static int gmmu_abort_fill(uint32_t *dfar, uint32_t dfsr, int is_write)
             return GMMU_ABT_CONTINUE;
         }
         uint32_t desc; int bro;
-        if (!phys_desc(w.pa, 0, &desc, &bro) || bro) { g_gmmu_stat.passthru++; *dfar = w.pa; return GMMU_ABT_CONTINUE; }   /* ROM, the chip window */
+        if (fill_in_window(w.pa)) gmmu_resv_alias = 1;
+        if (!phys_desc(w.pa, 0, &desc, &bro) || bro) {   /* ROM, the chip window */
+            g_gmmu_stat.passthru++; *dfar = w.pa;
+            if (!w.wp) ptc_put(la, w.pa, 0u, 1u);           /* this walk was a write: M is set */
+            return GMMU_ABT_CONTINUE;
+        }
         if (w.wp) {
             refuse(REFUSE_WP, la, w.tt);
             g_gmmu_stat.wprot++; g_gmmu_stat.last_bad_la = la;
@@ -524,7 +666,7 @@ static int gmmu_abort_fill(uint32_t *dfar, uint32_t dfsr, int is_write)
     }
     /* anything else (an external abort from the seam, a read permission fault): the physical address */
     gwalk_t w;
-    if (gmmu_walk(la, 0, gmmu_walk_super, &w)) { g_gmmu_stat.passthru++; *dfar = w.pa; }
+    if (gmmu_walk(la, 0, gmmu_walk_super, &w)) { g_gmmu_stat.passthru++; *dfar = w.pa; ptc_put(la, w.pa, w.wp, w.m); }
     return GMMU_ABT_CONTINUE;
 }
 
@@ -542,6 +684,16 @@ int gmmu_probe(uint32_t la)
     gwalk_t w;
     cur_space_now();
     return gmmu_walk(la, 0, gmmu_walk_super, &w);
+}
+int gmmu_page_same(uint32_t la)
+{
+    if (!gmmu_split || sec_reserved(la >> 20)) return 1;
+    gwalk_t s, u;
+    int super = gmmu_walk_super;
+    int ok = gmmu_walk(la, 0, 1, &s) && gmmu_walk(la, 0, 0, &u)
+          && s.tt == u.tt && (s.pa >> 12) == (u.pa >> 12) && !((s.desc | u.desc) & 0x80u);
+    gmmu_walk_super = super;
+    return ok;
 }
 
 static const struct gmmu_ftab *find_tab(uint32_t pc, const uint32_t **code)
@@ -1042,6 +1194,7 @@ int gmmu_abort(uint32_t *dfar, uint32_t dfsr, int is_write, uint32_t *regs)
     refuse_kind = REFUSE_NONE;
     cur_space_now();
     int r = gmmu_abort_fill(dfar, dfsr, is_write);
+    gmmu_fwv_pa = *dfar;
     if (r == GMMU_ABT_CONTINUE && refuse_kind != REFUSE_NONE && gmmu_deliver(regs, is_write)) {
         gmmu_space_super();                    /* the handler runs in the supervisor space */
         return GMMU_ABT_DONE;
@@ -1056,6 +1209,7 @@ static inline int code_in(uint32_t la) { return (gmmu_code64k[la >> 21] >> ((la 
 /* one logical page out of the shadow (both halves of an 8 KB page); a TT section is not the ATC's */
 static void shadow_drop_page(uint32_t la)
 {
+    ptc_flush();
     uint32_t n = (gmmu_regs.tc & 0x4000u) ? 2u : 1u, base = la & (n == 2u ? 0xFFFFE000u : 0xFFFFF000u);
     for (uint32_t k = 0; k < n; k++) {
         uint32_t *e = l2_slot(base + (k << 12));
@@ -1123,7 +1277,7 @@ void gmmu_publish(void)
     if ((++tick & 0xFFu) != 1u) return;
     volatile uint32_t *b = (volatile uint32_t *)(LAUNCH_HEALTH_MIRROR_VA + GMMU_STATS_OFFSET);
     const struct gmmu_stat *t = &g_gmmu_stat;
-    b[1] = (g_gmmu_lever ? 1u : 0u) | (g_gmmu_active ? 2u : 0u) | (gmmu_split ? 4u : 0u);
+    b[1] = (g_gmmu_lever ? 1u : 0u) | (g_gmmu_active ? 2u : 0u) | (gmmu_split ? 4u : 0u) | (gmmu_resv_alias ? 16u : 0u);
     b[2] = t->fills;   b[3] = t->faults;     b[4] = t->ifaults;  b[5] = t->imprecise;
     b[6] = t->no_record; b[7] = t->c_side;   b[8] = t->resets;   b[9] = t->space_miss;
     b[10] = t->space_sw; b[11] = t->dbl_fault; b[12] = t->last_fault_pc; b[13] = t->last_fault_la;
@@ -1131,6 +1285,7 @@ void gmmu_publish(void)
     b[15] = walk_fail.d;
     b[16] = t->unsupported; b[17] = t->ctl_reqs; b[18] = walk_fail.why; b[19] = walk_fail.root; b[20] = walk_fail.rd;
     b[21] = walk_fail.pd;
+    { extern uint32_t g_gmmu_n1[5]; b[15] = g_gmmu_n1[0]; b[18] = g_gmmu_n1[1]; b[19] = g_gmmu_n1[2]; b[20] = g_gmmu_n1[3]; b[21] = g_gmmu_pg_kept; b[20] = g_gmmu_resv_refresh; b[19] = g_gmmu_fwv_n; }
     asm volatile("dsb" ::: "memory");
     b[0] = GMMU_STATS_MAGIC;
     arm_flush_cache((uintptr_t)b, 88u);
