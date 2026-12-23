@@ -1613,7 +1613,7 @@ uint32_t *FPU_FetchData(uint32_t *ptr, uint16_t **m68k_ptr, uint8_t *reg, uint16
                     EMIT_scvtf_32toD(&ptr, *reg, val_reg);
 #else
 
-                    if (imm_offset < -4095 || imm_offset > 4095) {
+                    if (imm_offset < -255 || imm_offset > 255) {
                         uint8_t off = RA_AllocARMRegister(&ptr);
 
                         *ptr++ = movw_immed_u16(off, (imm_offset) & 0xffff);

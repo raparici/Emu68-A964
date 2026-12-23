@@ -135,8 +135,8 @@ static inline uint32_t ldrh_cc_offset_postindex(uint8_t cc, uint8_t dest, uint8_
 static inline uint32_t ldrh_offset_postindex(uint8_t dest, uint8_t src, int8_t offset){return ldrh_cc_offset_postindex(ARM_CC_AL, dest, src, offset);}
 static inline uint32_t ldrh_cc_regoffset(uint8_t cc, uint8_t dest, uint8_t src, uint8_t offset){return INSN_TO_LE(0x019000b0 | (cc << 28) | (dest << 16) | (src << 12) | (offset & 0x0f));}
 static inline uint32_t ldrh_regoffset(uint8_t dest, uint8_t src, uint8_t offset){return ldrh_cc_regoffset(ARM_CC_AL, dest, src, offset);}
-static inline uint32_t ldrsh_cc_offset(uint8_t cc, uint8_t dest, uint8_t src, int8_t offset){return (offset >= 0) ? INSN_TO_LE(0x01d000f0 | (cc << 28) | (dest << 16) | (src << 12) | (offset & 0x0f) | ((offset << 4) & 0xf00)) : INSN_TO_LE(0x015000f0 | (cc << 28) | (dest << 16) | (src << 12) | (-offset & 0x0f) | ((-offset << 4) & 0xf00));}
-static inline uint32_t ldrsh_offset(uint8_t dest, uint8_t src, int8_t offset){return ldrsh_cc_offset(ARM_CC_AL, dest, src, offset);}
+static inline uint32_t ldrsh_cc_offset(uint8_t cc, uint8_t dest, uint8_t src, int16_t offset){return (offset >= 0) ? INSN_TO_LE(0x01d000f0 | (cc << 28) | (dest << 16) | (src << 12) | (offset & 0x0f) | ((offset << 4) & 0xf00)) : INSN_TO_LE(0x015000f0 | (cc << 28) | (dest << 16) | (src << 12) | (-offset & 0x0f) | ((-offset << 4) & 0xf00));}
+static inline uint32_t ldrsh_offset(uint8_t dest, uint8_t src, int16_t offset){return ldrsh_cc_offset(ARM_CC_AL, dest, src, offset);}
 static inline uint32_t ldrb_cc_offset(uint8_t cc, uint8_t dest, uint8_t src, int16_t offset){return (offset >= 0) ? INSN_TO_LE(0x05d00000 | (cc << 28) | (dest << 16) | (src << 12) | offset) : INSN_TO_LE(0x05500000 | (cc << 28) | (dest << 16) | (src << 12) | -offset);}
 static inline uint32_t ldrb_offset(uint8_t dest, uint8_t src, int16_t offset){return ldrb_cc_offset(ARM_CC_AL, dest, src, offset);}
 static inline uint32_t ldrb_cc_offset_preindex(uint8_t cc, uint8_t dest, uint8_t src, int16_t offset){return (offset >= 0) ? INSN_TO_LE(0x05f00000 | (cc << 28) | (dest << 16) | (src << 12) | offset) : INSN_TO_LE(0x05700000 | (cc << 28) | (dest << 16) | (src << 12) | -offset);}
@@ -145,8 +145,8 @@ static inline uint32_t ldrb_cc_offset_postindex(uint8_t cc, uint8_t dest, uint8_
 static inline uint32_t ldrb_offset_postindex(uint8_t dest, uint8_t src, int16_t offset){return ldrb_cc_offset_postindex(ARM_CC_AL, dest, src, offset);}
 static inline uint32_t ldrb_cc_regoffset(uint8_t cc, uint8_t dest, uint8_t src, uint8_t offset, uint8_t shift){return INSN_TO_LE(0x07d00000 | (cc << 28) | (dest << 16) | (src << 12) | offset | ((shift & 0x1f) << 7));}
 static inline uint32_t ldrb_regoffset(uint8_t dest, uint8_t src, uint8_t offset, uint8_t shift){return ldrb_cc_regoffset(ARM_CC_AL, dest, src, offset, shift);}
-static inline uint32_t ldrsb_cc_offset(uint8_t cc, uint8_t dest, uint8_t src, int8_t offset){return (offset >= 0) ? INSN_TO_LE(0x01d000d0 | (cc << 28) | (dest << 16) | (src << 12) | (offset & 0x0f) | ((offset << 4) & 0xf00)) : INSN_TO_LE(0x015000f0 | (cc << 28) | (dest << 16) | (src << 12) | (-offset & 0x0f) | ((-offset << 4) & 0xf00));}
-static inline uint32_t ldrsb_offset(uint8_t dest, uint8_t src, int8_t offset){return ldrsb_cc_offset(ARM_CC_AL, dest, src, offset);}
+static inline uint32_t ldrsb_cc_offset(uint8_t cc, uint8_t dest, uint8_t src, int16_t offset){return (offset >= 0) ? INSN_TO_LE(0x01d000d0 | (cc << 28) | (dest << 16) | (src << 12) | (offset & 0x0f) | ((offset << 4) & 0xf00)) : INSN_TO_LE(0x015000d0 | (cc << 28) | (dest << 16) | (src << 12) | (-offset & 0x0f) | ((-offset << 4) & 0xf00));}
+static inline uint32_t ldrsb_offset(uint8_t dest, uint8_t src, int16_t offset){return ldrsb_cc_offset(ARM_CC_AL, dest, src, offset);}
 static inline uint32_t lsl_cc_immed(uint8_t cc, uint8_t dest, uint8_t src, uint8_t value){return INSN_TO_LE(0x01a00000 | (cc << 28) | (dest << 12) | src | ((value & 0x1f) << 7));}
 static inline uint32_t lsl_immed(uint8_t dest, uint8_t src, uint8_t value){return lsl_cc_immed(ARM_CC_AL, dest, src, value);}
 static inline uint32_t lsl_cc_reg(uint8_t cc, uint8_t dest, uint8_t src, uint8_t value){return INSN_TO_LE(0x01a00010 | (cc << 28) | (dest << 12) | src | ((value & 0xf) << 8));}
