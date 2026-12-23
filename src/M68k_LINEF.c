@@ -3850,6 +3850,9 @@ uint32_t *EMIT_FPU(uint32_t *ptr, uint16_t **m68k_ptr, uint16_t *insn_consumed)
 
         ptr = EMIT_LoadFromEffectiveAddress(ptr, 0, &addr, opcode & 0x3f, *m68k_ptr, &ext_count, 1, NULL);
 
+        if ((opcode & 0x3f) == 0x3c)
+            ext_count += 2 * regnum;
+
         if (mode == 4) {
             *ptr++ = sub_immed(addr, addr, 4 * regnum);
             RA_SetDirtyM68kRegister(&ptr, 8 + (opcode & 7));
