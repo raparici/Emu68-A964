@@ -5191,6 +5191,42 @@ uint32_t *EMIT_FPU(uint32_t *ptr, uint16_t **m68k_ptr, uint16_t *insn_consumed)
 
         ptr = EMIT_LoadFromEffectiveAddress(ptr, 4, &tmp, opcode & 0x3f, *m68k_ptr, &ext_count, 0, NULL);
 
+        {
+            uint8_t reg_CTX = RA_GetCTX(&ptr);
+            uint8_t fpcr = RA_ModifyFPCR(&ptr);
+            uint8_t fpsr = RA_ModifyFPSR(&ptr);
+            uint8_t fpn[8];
+            uint8_t t1 = RA_AllocARMRegister(&ptr);
+            uint8_t t2 = RA_AllocARMRegister(&ptr);
+
+            for (int i = 0; i < 8; i++) {
+                fpn[i] = RA_MapFPURegister(&ptr, i);
+                RA_SetDirtyFPURegister(&ptr, i);
+            }
+            *ptr++ = mvn_immed_u8(t1, 0);
+            *ptr++ = lsr_immed(t2, t1, 1);
+#ifdef EMU68_CPU040
+            if (CPUMODEL_IS_060(CpuModel))
+                *ptr++ = tst_immed(tmp, 8, 24);             /* 68060: format byte (byte 2) == 0 -> null        */
+            else
+#endif
+                *ptr++ = tst_immed(tmp, 8, 8);              /* version byte (byte 0) == 0 -> null              */
+            *ptr++ = mov_cc_immed_u8(ARM_CC_EQ, fpcr, 0);
+            *ptr++ = mov_cc_immed_u8(ARM_CC_EQ, fpsr, 0);
+            *ptr++ = mov_cc_immed_u8(ARM_CC_EQ, t1, 0);
+            *ptr++ = str_cc_offset(ARM_CC_EQ, reg_CTX, t1, __builtin_offsetof(struct M68KState, FPIAR));
+            *ptr++ = mvn_cc_immed_u8(ARM_CC_EQ, t1, 0);
+            *ptr++ = fmdrr_cc(ARM_CC_EQ, fpn[0], t2, t1);
+            for (int i = 1; i < 8; i++)
+                *ptr++ = fcpyd_cc(ARM_CC_EQ, fpn[i], fpn[0]);
+            /* the host rounding mode follows FPCR (as every FPCR write does): FPCR = 0 -> round to nearest */
+            *ptr++ = fmxr(t1, FPSCR);
+            *ptr++ = bic_cc_immed(ARM_CC_EQ, t1, t1, 0x8C0); /* RMode, bits 23:22 ($C0 ror 16)                */
+            *ptr++ = fmrx(FPSCR, t1);
+
+            RA_FreeARMRegister(&ptr, t2);
+            RA_FreeARMRegister(&ptr, t1);
+        }
 #ifdef EMU68_CPU040
         if (CPUMODEL_IS_060(CpuModel) && (opcode & 0x38) == 0x18)
         {
