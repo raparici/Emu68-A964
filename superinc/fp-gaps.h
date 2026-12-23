@@ -108,18 +108,18 @@ static inline uint32_t get_fpcr(uint8_t rt) { return INSN_TO_LE(0x0ef10a10 | (AR
 static inline uint32_t set_fpcr(uint8_t rt) { return INSN_TO_LE(0x0ee10a10 | (ARM_CC_AL << 28) | ((uint32_t)rt << 12)); }
 
 static inline uint32_t fldd_preindex(uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != -8) { EMIT_RANGE_REPORT("fldd_preindex", offset9, -8, -8); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0x0d300b02 | (ARM_CC_AL << 28) | ((base & 15) << 16)
                       | ((v_dst & 15) << 12) | (((v_dst >> 4) & 1) << 22));
 }
 static inline uint32_t fldd_postindex(uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != 8) { EMIT_RANGE_REPORT("fldd_postindex", offset9, 8, 8); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0x0cb00b02 | (ARM_CC_AL << 28) | ((base & 15) << 16)
                       | ((v_dst & 15) << 12) | ((v_dst & 16) ? (1u << 22) : 0u));
 }
 // flds_preindex  - A64 LDR St,[Xn,#-4]! -> A32 VLDMDB base!,{Sd} (base-=4, load).
 static inline uint32_t flds_preindex_cc(uint8_t cc, uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != -4) { EMIT_RANGE_REPORT("flds_preindex_cc", offset9, -4, -4); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0x0d300a01 | (cc << 28) | (base << 16) | ((v_dst >> 1) << 12) | ((v_dst & 1) << 22));
 }
 static inline uint32_t flds_preindex(uint8_t v_dst, uint8_t base, int16_t offset9) {
@@ -127,12 +127,12 @@ static inline uint32_t flds_preindex(uint8_t v_dst, uint8_t base, int16_t offset
 }
 // flds_postindex - A64 LDR St,[Xn],#4 -> A32 VLDMIA base!,{Sd} (load, base+=4).
 static inline uint32_t flds_postindex(uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != 4) { EMIT_RANGE_REPORT("flds_postindex", offset9, 4, 4); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0xecb00a01 | ((base & 15) << 16) | ((v_dst >> 1) << 12) | ((v_dst & 1) << 22));
 }
 // fstd_preindex  - A64 STR Dt,[Xn,#-8]! -> A32 VSTMDB base!,{Dd} (base-=8, store).
 static inline uint32_t fstd_preindex_cc(uint8_t cc, uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != -8) { EMIT_RANGE_REPORT("fstd_preindex_cc", offset9, -8, -8); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0x0d200b02 | (cc << 28) | ((base & 0xf) << 16) | ((v_dst & 0xf) << 12));
 }
 static inline uint32_t fstd_preindex(uint8_t v_dst, uint8_t base, int16_t offset9) {
@@ -140,7 +140,7 @@ static inline uint32_t fstd_preindex(uint8_t v_dst, uint8_t base, int16_t offset
 }
 // fstd_postindex - A64 STR Dt,[Xn],#8 -> A32 VSTMIA base!,{Dd} (store, base+=8).
 static inline uint32_t fstd_postindex_cc(uint8_t cc, uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != 8) { EMIT_RANGE_REPORT("fstd_postindex_cc", offset9, 8, 8); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0x0ca00b02 | (cc << 28) | ((base & 15) << 16) | ((v_dst & 15) << 12) | (((v_dst >> 4) & 1) << 22));
 }
 static inline uint32_t fstd_postindex(uint8_t v_dst, uint8_t base, int16_t offset9) {
@@ -148,7 +148,7 @@ static inline uint32_t fstd_postindex(uint8_t v_dst, uint8_t base, int16_t offse
 }
 // fsts_preindex  - A64 STR St,[Xn,#-4]! -> A32 VSTMDB base!,{Sd} (base-=4, store).
 static inline uint32_t fsts_cc_preindex(uint8_t cc, uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != -4) { EMIT_RANGE_REPORT("fsts_cc_preindex", offset9, -4, -4); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0x0d200a01 | (cc << 28) | ((base & 15) << 16) | ((v_dst >> 1) << 12) | ((v_dst & 1) << 22));
 }
 static inline uint32_t fsts_preindex(uint8_t v_dst, uint8_t base, int16_t offset9) {
@@ -156,7 +156,7 @@ static inline uint32_t fsts_preindex(uint8_t v_dst, uint8_t base, int16_t offset
 }
 // fsts_postindex - A64 STR St,[Xn],#4 -> A32 VSTMIA base!,{Sd} (store, base+=4).
 static inline uint32_t fsts_postindex_cc(uint8_t cc, uint8_t v_dst, uint8_t base, int16_t offset9) {
-    (void)offset9;
+    if (offset9 != 4) { EMIT_RANGE_REPORT("fsts_postindex_cc", offset9, 4, 4); return INSN_TO_LE(_A32_UDF_RANGE); }
     return INSN_TO_LE(0x0ca00a01 | (cc << 28) | (base << 16) | ((v_dst >> 1) << 12) | ((v_dst & 1) << 22));
 }
 static inline uint32_t fsts_postindex(uint8_t v_dst, uint8_t base, int16_t offset9) {

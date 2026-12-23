@@ -2716,6 +2716,7 @@ static uint32_t *EMIT_MOVEC(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr,
             case 0x0e3:  /* INSNCNTLO: low word + this unit's count (exact mod 2^32) */
                 if (JitStatsOff) { *ptr++ = mov_immed_u8(reg, 0); break; }
                 *ptr++ = ldr_offset(ctx, reg, __builtin_offsetof(struct M68KState, INSN_COUNT));
+                _Static_assert(EMU68_M68K_INSN_DEPTH <= 256, "MOVEC INSNCNT: add_immed(insn_count) needs insn_count <= 255");
                 if (insn_count)
                     *ptr++ = add_immed(reg, reg, insn_count);
                 break;
