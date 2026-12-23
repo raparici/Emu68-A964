@@ -1713,6 +1713,7 @@ uint32_t *FPU_StoreData(uint32_t *ptr, uint16_t **m68k_ptr, uint8_t reg, uint16_
 #else
                 *ptr++ = ftosid(vfp_reg * 2, reg);                  // Convert double to signed integer
                 *ptr++ = fmrs(tmp_reg, vfp_reg * 2);                // Move signed int to temporary ARM reg
+                *ptr++ = ssat(tmp_reg, 16, tmp_reg);
                 *ptr++ = bfi(int_reg, tmp_reg, 0, 16);              // Insert lower 16 bits of temporary into target
 #endif
                 RA_SetDirtyM68kRegister(&ptr, ea & 7);
@@ -1729,7 +1730,8 @@ uint32_t *FPU_StoreData(uint32_t *ptr, uint16_t **m68k_ptr, uint8_t reg, uint16_
 #else
                 *ptr++ = ftosid(vfp_reg * 2, reg);                  // Convert double to signed integer
                 *ptr++ = fmrs(tmp_reg, vfp_reg * 2);                // Move signed int to temporary ARM reg
-                *ptr++ = bfi(int_reg, tmp_reg, 0, 8);               // Insert lower 16 bits of temporary into target
+                *ptr++ = ssat(tmp_reg, 8, tmp_reg);
+                *ptr++ = bfi(int_reg, tmp_reg, 0, 8);               // Insert lower 8 bits of temporary into target
 #endif
                 RA_SetDirtyM68kRegister(&ptr, ea & 7);
                 RA_FreeARMRegister(&ptr, tmp_reg);
@@ -2066,6 +2068,7 @@ uint32_t *FPU_StoreData(uint32_t *ptr, uint16_t **m68k_ptr, uint8_t reg, uint16_
                 val_reg = RA_AllocARMRegister(&ptr);
                 *ptr++ = ftosid(vfp_reg * 2, reg);
                 *ptr++ = fmrs(val_reg, vfp_reg * 2);
+                *ptr++ = ssat(val_reg, 16, val_reg);
                 if (imm_offset > -256 && imm_offset < 256) {
                     *ptr++ = strh_offset(int_reg, val_reg, imm_offset);
                 } else {
@@ -2129,6 +2132,7 @@ uint32_t *FPU_StoreData(uint32_t *ptr, uint16_t **m68k_ptr, uint8_t reg, uint16_
                 val_reg = RA_AllocARMRegister(&ptr);
                 *ptr++ = ftosid(vfp_reg * 2, reg);
                 *ptr++ = fmrs(val_reg, vfp_reg * 2);
+                *ptr++ = ssat(val_reg, 8, val_reg);
                 if (imm_offset > -4096 && imm_offset < 4096) {
                     *ptr++ = strb_offset(int_reg, val_reg, imm_offset);
                 } else {

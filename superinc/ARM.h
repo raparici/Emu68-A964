@@ -306,6 +306,7 @@ static inline uint32_t subs_immed(uint8_t dest, uint8_t src, uint16_t value){ret
 static inline uint32_t subs_cc_reg(uint8_t cc, uint8_t dest, uint8_t src, uint8_t reg, uint8_t lsl){dest = dest & 15;src = src & 15;reg = reg & 15;lsl = lsl & 31;return INSN_TO_LE(0x00400000 | (1 << 20) | (cc << 28) | (dest << 12) | (src << 16) | reg | (lsl << 7));}
 static inline uint32_t sxtb_cc(uint8_t cc, uint8_t dest, uint8_t src, uint8_t rot){return INSN_TO_LE(0x06af0070 | (cc << 28) | (dest << 12) | (src) | (rot << 10));}
 static inline uint32_t sxth_cc(uint8_t cc, uint8_t dest, uint8_t src, uint8_t rot){return INSN_TO_LE(0x06bf0070 | (cc << 28) | (dest << 12) | (src) | (rot << 10));}
+static inline uint32_t ssat(uint8_t dest, uint8_t sat, uint8_t src){dest = dest & 15;src = src & 15;return INSN_TO_LE(0xe6a00010 | (((sat - 1) & 31) << 16) | (dest << 12) | src);}
 static inline uint32_t teq_cc_immed(uint8_t cc, uint8_t src, uint16_t value){src = src & 15;return INSN_TO_LE(0x03300000 | (cc << 28) | (src << 16) | value);}
 static inline uint32_t teq_immed(uint8_t src, uint16_t value){return teq_cc_immed(ARM_CC_AL, src, value);}
 static inline uint32_t teq_cc_reg(uint8_t cc, uint8_t src, uint8_t reg, uint8_t lsl){src = src & 15;reg = reg & 15;lsl = lsl & 31;return INSN_TO_LE(0x01300000 | (cc << 28) | (src << 16) | reg | (lsl << 7));}
