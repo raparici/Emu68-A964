@@ -173,6 +173,12 @@ uint32_t *EMIT_ExceptionUnitExitTail(uint32_t *ptr, uint32_t *pop_loc)
     return ptr;
 }
 
+#ifdef EMU68_CPU040
+extern int CpuModel;
+#define AERR_MODEL CpuModel
+#else
+#define AERR_MODEL CPUMODEL_68EC020
+#endif
 uint32_t *EMIT_AddressError(uint32_t *ptr, uint8_t addr_reg, uint16_t ssw, uint16_t ir)
 {
     uint8_t ctx = RA_TryCTX(&ptr);
@@ -199,17 +205,33 @@ uint32_t *EMIT_AddressError(uint32_t *ptr, uint8_t addr_reg, uint16_t ssw, uint1
     ptr = gmmu_xl_emit_to_super(ptr);
 #endif
 
-    /* ---- group-0 frame, pushed from the top down ---- */
-    *ptr++ = str_offset_preindex(sp, REG_PC, -4);        /* [sp+10] program counter    */
-    *ptr++ = strh_offset_preindex(sp, cc, -2);           /* [sp+8]  status register    */
-    *ptr++ = movw_immed_u16(tmp, ir);
-    *ptr++ = strh_offset_preindex(sp, tmp, -2);          /* [sp+6]  instruction reg    */
-    *ptr++ = str_offset_preindex(sp, addr_reg, -4);      /* [sp+2]  access address     */
-    *ptr++ = ubfx(tmp, cc, SRB_S, 1);
-    *ptr++ = lsl_immed(tmp, tmp, 2);
-    *ptr++ = movw_immed_u16(tmp2, ssw);
-    *ptr++ = orr_reg(tmp, tmp, tmp2, LSL, 0);
-    *ptr++ = strh_offset_preindex(sp, tmp, -2);          /* [sp+0]  special status word */
+    (void)ir;
+    uint16_t fmtvec = 0x2000 | VECTOR_ADDRESS_ERROR;
+    if (CPUMODEL_IS_020(AERR_MODEL))
+    {
+        const uint16_t ssw020 = (uint16_t)(((ssw & AERR_SSW_FC_MASK) == AERR_SSW_FC_DATA ? 0x0100u : 0x5000u)
+                                           | ((ssw & AERR_SSW_RW) ? 0x0040u : 0u) | 0x0020u | (ssw & 3u));
+        *ptr++ = movw_immed_u16(tmp2, 0);
+        for (int i = 0; i < 20; i++)                     /* [sp+$58 .. $0C], i = 13: +$24, i = 18: +$10 */
+            *ptr++ = str_offset_preindex(sp, (i == 13 || i == 18) ? addr_reg : tmp2, -4);
+        *ptr++ = ubfx(tmp, cc, SRB_S, 1);
+        *ptr++ = lsl_immed(tmp, tmp, 2);
+        *ptr++ = movw_immed_u16(tmp2, ssw020);
+        *ptr++ = orr_reg(tmp, tmp, tmp2, LSL, 0);
+        *ptr++ = strh_offset_preindex(sp, tmp, -2);      /* [sp+$0A] SSW                */
+        *ptr++ = movw_immed_u16(tmp2, 0);
+        *ptr++ = strh_offset_preindex(sp, tmp2, -2);     /* [sp+$08] internal           */
+        fmtvec = 0xB000 | VECTOR_ADDRESS_ERROR;
+    }
+    else
+    {
+        (void)ssw;
+        *ptr++ = str_offset_preindex(sp, addr_reg, -4);  /* [sp+8]  faulting address   */
+    }
+    *ptr++ = movw_immed_u16(tmp, fmtvec);
+    *ptr++ = strh_offset_preindex(sp, tmp, -2);          /* [sp+6]  format $2 / $B | $00C */
+    *ptr++ = str_offset_preindex(sp, REG_PC, -4);        /* [sp+2]  program counter    */
+    *ptr++ = strh_offset_preindex(sp, cc, -2);           /* [sp+0]  status register    */
 
     /* Clear trace flags, set supervisor */
     *ptr++ = bic_immed(cc, cc, 2, 32 - SRB_T0);

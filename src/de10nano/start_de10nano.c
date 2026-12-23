@@ -720,6 +720,11 @@ static void take_m68k_interrupt(struct M68KState *m68k, int level)
 #ifdef EMU68_CPU040
 extern int CpuModel;
 #endif
+#ifdef EMU68_CPU040
+#define RTE_MODEL_IS_020 CPUMODEL_IS_020(CpuModel)
+#else
+#define RTE_MODEL_IS_020 1
+#endif
 void m68k_do_rte(struct M68KState *m68k)
 {
     uint32_t sp = BE32(m68k->A[7].u32);
@@ -728,6 +733,9 @@ void m68k_do_rte(struct M68KState *m68k)
 
     {
         uint16_t fmtword = guest_read_16(sp + 6);
+        if ((fmtword >> 12) == 0xBu && RTE_MODEL_IS_020)
+            sp += 92;
+        else
         switch (fmtword >> 12)
         {
             case 0:  sp += 8;  break;                  /* short frame                      */
