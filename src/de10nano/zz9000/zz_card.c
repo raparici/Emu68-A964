@@ -195,6 +195,55 @@ static void zz_sprite_decode(struct zz_card *c, uint32_t src_off,
     s->hw_gen++;                 /* image changed: route-A re-pushes overlay */
 }
 
+#if defined(DE10NANO) && !defined(BIGMIG_DE25)
+#define ZZ_CLUT_TEXT __attribute__((noinline, optimize("Os"), section(".zzclut_textend")))
+#else
+#define ZZ_CLUT_TEXT __attribute__((noinline))
+#endif
+static ZZ_CLUT_TEXT void zz_sprite_clut(struct zz_card *c, const struct zz_gfxdata *d)
+{
+    struct zz_sprite *s = &c->sprite;
+    uint32_t off = GDB32(d->offset[1]);
+    uint32_t w = GDB16(d->x[1]), h = GDB16(d->y[1]);
+    uint32_t cols = w < 32 ? w : 32, rows = h < 48 ? h : 48;
+    int npen = 0;
+
+    s->x_off  = (int16_t)-(int16_t)GDB16(d->x[0]);
+    s->y_off  = (int16_t)-(int16_t)GDB16(d->y[0]);
+    s->width  = (uint16_t)w;
+    s->height = (uint16_t)h;
+    s->doubled = s->hires = 0;
+    s->pix_w = s->pix_h = 0;
+    memset(s->pixels, 0, sizeof(s->pixels));
+    if (cols && rows && off < c->backing &&
+        (uint64_t)off + (uint64_t)(rows - 1) * w + cols <= c->backing) {
+        const uint8_t *src = c->vram + off;
+        for (uint32_t i = 0; i < rows * 32; i++) {
+            uint32_t col = i & 31;
+            if (col >= cols)
+                continue;
+            uint8_t v = src[(i >> 5) * w + col];
+            if (v == d->u8offset)
+                continue;
+            const uint8_t *t = &d->clut1[v * 3u];
+            uint32_t rgb = ((uint32_t)t[0] << 16) | ((uint32_t)t[1] << 8) | t[2];
+            if (rgb == 0xff00ffu)
+                rgb = 0xfe00feu;                  /* the overlay's key, as op 12 */
+            int p = 1;
+            while (p <= npen && s->colors[p] != rgb)
+                p++;
+            if (p > 3)
+                p = 3;                            /* a 4th colour: pen 3 */
+            else if (p > npen)
+                s->colors[++npen] = rgb;
+            s->pixels[i] = (uint8_t)p;
+        }
+        s->pix_w = (uint8_t)cols;
+        s->pix_h = (uint8_t)rows;
+    }
+    s->hw_gen++;                 /* image and colours changed: route-A re-pushes overlay */
+}
+
 /* Write one native big-endian pixel (amiberry zz_write_native_pixel). */
 static void zz_native_pixel(uint8_t *p, uint32_t cm, int r, int g, int b)
 {
@@ -1245,7 +1294,10 @@ static void zz_dma_op(struct zz_card *c, uint16_t op)
         break;
     }
 
-    case 14: /* OP_SPRITE_CLUT_BITMAP - SDK path, not issued by the driver */
+    case 14: /* OP_SPRITE_CLUT_BITMAP - not issued by ZZ9000.card; PrismRTG */
+        zz_sprite_clut(c, d);
+        break;
+
     case 15: /* OP_ETH_USB_OFFSETS   - subsystem out of scope              */
     case 19: /* OP_VIDEO_OVERLAY     - gated off by FW_VERSION 0x0204      */
     default:
@@ -1992,7 +2044,7 @@ void zz_card_init(struct zz_card *c, uint8_t *vram, uint32_t backing,
 }
 
 #if defined(__arm__)
-#define ZZ_CARD_TEXT_PAD_WORDS "26"
+#define ZZ_CARD_TEXT_PAD_WORDS "13"
 __asm__(".pushsection .text\n"
         "\t.balign 4\n"
         "zz_card_text_pad:\n"

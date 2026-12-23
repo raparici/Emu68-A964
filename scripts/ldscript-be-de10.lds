@@ -40,6 +40,9 @@ SECTIONS
         __a3d_tr_start = .;
         *(.a3d_tr_text)
         ASSERT(DEFINED(gmmu_reset) || ALIGN(__a3d_tr_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.355: .a3d_tr_text crossed .rodata's page -- .rodata would move (not checked in a -DEMU68_GUEST_MMU=ON image, whose hooks move everything anyway)");
+        __zzclut_start = .;
+        *(.zzclut_textend)
+        ASSERT(DEFINED(g_cpuram_low_rom_base) || ALIGN(__zzclut_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.377.3: .zzclut_textend crossed .rodata's page -- .rodata would move");
     }
 
     .rodata ALIGN(0x1000) :
