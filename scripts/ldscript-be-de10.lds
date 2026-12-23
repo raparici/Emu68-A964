@@ -176,6 +176,7 @@ SECTIONS
         *(.b117_tail_rodata)
         *(.ptc_tail_text)
         *(.ptc_tail_data)
+        *(.zzleg_tail_text)
         __b117_end = .;
         . = __mglc_start + 0x4947C;
         *(.b162_tail_text)

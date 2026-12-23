@@ -1602,6 +1602,35 @@ void zz_eth_pump(struct zz_card *c)
     }
 }
 
+static inline uint32_t zz_leg_pen(uint32_t m68k, unsigned cm)
+{
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    if (cm == ZZ_CM_16BIT || cm == ZZ_CM_15BIT)
+        return (m68k >> 16) | (m68k << 16);
+#endif
+    return zz_pen_val(m68k, cm);
+}
+
+#define ZZ_LEG_FG(c)    ((c)->fg)
+#define ZZ_LEG_PITCH(c) ((c)->row_pitch)
+#if defined(__arm__)
+#define ZZ_LEG_TAIL __attribute__((noinline, section(".zzleg_tail_text")))
+#else
+#define ZZ_LEG_TAIL
+#endif
+ZZ_LEG_TAIL
+static void zz_leg_fill(struct zz_card *c, uint16_t v)
+{
+    zz_engine_fb(c, c->dst_off, ZZ_LEG_PITCH(c));
+    if ((v & 0xff) == 0xFF)
+        fill_rect_solid(c->x[0], c->y[0], c->x[1], c->y[1],
+                        zz_leg_pen(ZZ_LEG_FG(c), c->colormode), c->colormode);
+    else
+        fill_rect(c->x[0], c->y[0], c->x[1], c->y[1],
+                  zz_leg_pen(ZZ_LEG_FG(c), c->colormode),
+                  c->colormode, (uint8_t)v);
+}
+
 void zz_card_reg_write16(struct zz_card *c, uint32_t off, uint16_t v)
 {
     int captured = 0;
@@ -1725,20 +1754,12 @@ void zz_card_reg_write16(struct zz_card *c, uint32_t off, uint16_t v)
         break;
     }
 
-    case 0x22: /* FILLRECT */
+    case 0x22:
         zz_sprite_undraw(c);
         if (zz_rect_ok(c, c->dst_off, (uint32_t)c->row_pitch * 4,
                        c->x[0], c->y[0], c->x[1], c->y[1],
-                       zz_bpp(c->colormode))) {
-            zz_engine_fb(c, c->dst_off, c->row_pitch);
-            if ((v & 0xff) == 0xFF)
-                fill_rect_solid(c->x[0], c->y[0], c->x[1], c->y[1],
-                                zz_pen_val(c->fg, c->colormode), c->colormode);
-            else
-                fill_rect(c->x[0], c->y[0], c->x[1], c->y[1],
-                          zz_pen_val(c->fg, c->colormode),
-                          c->colormode, (uint8_t)v);
-        }
+                       zz_bpp(c->colormode)))
+            zz_leg_fill(c, v);
         zz_sprite_draw(c);
         break;
 
@@ -1751,17 +1772,17 @@ void zz_card_reg_write16(struct zz_card *c, uint32_t off, uint16_t v)
             zz_rect_ok(c, c->dst_off, (uint32_t)c->row_pitch * 4,
                        c->x[2], c->y[2], c->x[1], c->y[1],
                        zz_bpp(c->colormode))) {
-            zz_engine_fb(c, c->dst_off, c->row_pitch);
+            zz_engine_fb(c, c->dst_off, ZZ_LEG_PITCH(c));
             if (c->fg_minterm == 0xff || c->colormode != ZZ_CM_8BIT)
                 copy_rect_nomask(c->x[0], c->y[0], c->x[1], c->y[1],
                                  c->x[2], c->y[2], c->colormode,
                                  (uint32_t *)(void *)zz_mem(c, c->dst_off),
-                                 c->row_pitch, MINTERM_SRC);
+                                 ZZ_LEG_PITCH(c), MINTERM_SRC);
             else
                 copy_rect(c->x[0], c->y[0], c->x[1], c->y[1],
                           c->x[2], c->y[2], c->colormode,
                           (uint32_t *)(void *)zz_mem(c, c->dst_off),
-                          c->row_pitch, c->fg_minterm);
+                          ZZ_LEG_PITCH(c), c->fg_minterm);
         } else if (v == 2 &&
             zz_rect_ok(c, c->dst_off, (uint32_t)c->row_pitch * 4,
                        c->x[0], c->y[0], c->x[1], c->y[1],
@@ -1949,6 +1970,14 @@ void zz_card_reg_write16(struct zz_card *c, uint32_t off, uint16_t v)
         break;
     }
 }
+
+#if defined(__arm__)
+#define ZZ_CARD_WR16_PAD_WORDS "18"
+__attribute__((naked, used, noinline)) static void zz_card_wr16_pad(void)
+{
+    __asm__ volatile(".rept " ZZ_CARD_WR16_PAD_WORDS "\n\t.inst 0xe7f000f0\n\t.endr\n");
+}
+#endif
 
 uint16_t zz_card_reg_read16(struct zz_card *c, uint32_t off)
 {
