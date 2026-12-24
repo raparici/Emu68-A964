@@ -68,6 +68,10 @@ SECTIONS
         *a3d_mgl.c.obj(.text .text.* .rodata .rodata.*)
         *mgl_stage.c.obj(.text .text.* .rodata .rodata.*)
         *(.a3d_late2_text)
+        *(.gmmu_late_text) *(.gmmu_late_rodata)
+        *(.w26_late_text)
+        *(.w28_late_text) *(.w28_late_data) *(.w28_cold_text)
+        *(.w31_tail_text)
     }
 
     .sdata ALIGN(0x1000) :
@@ -160,6 +164,8 @@ SECTIONS
         *(.hostq_tail_data)
         *(.b117_tail_text)
         *(.b117_tail_rodata)
+        *(.xmas_tail_text) *(.xmas_tail_text.1)
+        *(.xmas_tail_data)
     }
     . = ALIGN(0x1000);
 

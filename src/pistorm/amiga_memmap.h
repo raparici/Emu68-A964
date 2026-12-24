@@ -28,6 +28,11 @@
 #define SEC_AUTOCONF     0x00E   /* $E00000-$EFFFFF ext ROM / autoconfig ($E80000) */
 #define SEC_ROM          0x00F   /* $F00000-$FFFFFF Kickstart ROM ($F80000)   */
 
+static inline int amiga_rom_store_addr(unsigned int addr)
+{
+    return (addr >> 21) == (SEC_ROM >> 1);                                /* $E00000-$FFFFFF */
+}
+
 #define Z2_AUTOCONF_MB   8u
 
 #define SEC_FAST_TOP     SEC_CIA_LO
@@ -101,8 +106,6 @@ static inline unsigned feat2_dtree_offered(unsigned feats2, unsigned desc_ok)
 #define HOSTQ_REL_MAGIC       0x5152u   /* 'QR' */
 #define HOSTQ_ACK_MAGIC       0x5141u   /* 'QA' */
 #define HOSTQ_DONE_MAGIC      0x5144u   /* 'QD' */
-#define GMMU_STATS_OFFSET        0x5FA0u
-#define GMMU_STATS_MAGIC         0x474D5531u   /* 'GMU1' */
 #define LIVE_REQ_MAGIC    0x4C56u        /* 'LV' in [31:16] of the request word */
 #define LIVE_ACK_MAGIC    0x4C41u        /* 'LA' in [31:16] of the ack word     */
 #define LIVE_RB_MAGIC     0x4C565231u    /* 'LVR1', readback word [0]           */
@@ -115,11 +118,31 @@ static inline unsigned feat2_dtree_offered(unsigned feats2, unsigned desc_ok)
 #define EMU68_KERNEL_DDR  0x3F800000u   /* Emu68 kernel/tlsf/JIT (8 MB, top)             */
 #define Z3FAST_M68K_BASE  0x40000000u   /* m68k base of the 256 MB Z3 CPU RAM (Z3 space) */
 #define Z3FAST_DDR_BASE   0x2A000000u   /* phys backing 0x2A000000-0x3A000000 (256 MB)   */
+#define Z3FAST_DDR_SPAN_MB 256u         /* the Z3 RAM's DDR backing as Main maps it (both halves, flag or not) */
+#ifndef EMU68_CPURAM_LOW
 #define Z3FAST_SIZE_MB    256u
+#else
+#define Z3FAST_SIZE_MB    128u          /* the Z3 RAM board: 0x2A000000-0x31FFFFFF (er_Type size 0x3)          */
+#define CPURAM_LOW_M68K   0x08000000u   /* the CPU-local region, m68k $08000000-$0FFFFFFF                       */
+#define CPURAM_LOW_MB     128u
+#define CPURAM_LOW_DDR    (Z3FAST_DDR_BASE + (Z3FAST_SIZE_MB << 20))   /* 0x32000000: the Z3 backing's freed half */
+#if (CPURAM_LOW_DDR + (CPURAM_LOW_MB << 20)) != (Z3FAST_DDR_BASE + (Z3FAST_DDR_SPAN_MB << 20))
+#error CPURAM_LOW_DDR must end where the Z3 backing Main maps ends
+#endif
+#define CPURAM_LOW_ROM_DDR_BASE 0x3E400000u
+#define BMAP_OFFSET       0x28C0u
+#define BMAP_END          0x2980u
+#define BMAP_MAGIC        0x424D4150u   /* 'BMAP' */
+#define BMAP_MAX          10u
+#endif
 
 #define RTGVRAM_M68K_BASE 0x02000000u   /* m68k base, = the driver's MEMORY_BASE  */
 #define RTGVRAM_DDR_BASE  0x27000000u   /* phys backing, = the driver's FB_BASE   */
 #define RTGVRAM_SIZE_MB   8u            /* = the driver's MEMORY_SIZE ($800000)   */
+static inline int amiga_rtg_guest_store_drop(unsigned int addr)
+{
+    return addr - 0x00B80100u < 0x00000F00u;                              /* $B80100-$B80FFF */
+}
 
 #define SHARE_M68K_BASE   0x00DD4000u   /* m68k window base (8 KB, $DD4000-$DD5FFF)      */
 #define SHARE_M68K_TOP    0x00DD6000u   /* exclusive end                                 */
@@ -156,6 +179,11 @@ static inline unsigned feat2_dtree_offered(unsigned feats2, unsigned desc_ok)
 #if (A3D_HEAP_DDR_BASE < FPRESIDENT_ROM_DDR_BASE + 0x200000u) || (A3D_HEAP_DDR_BASE + (A3D_HEAP_SIZE_MB << 20) + 0x100000u > EXTROM_DDR_BASE)
 #error A3D_HEAP_DDR_BASE has drifted out of the documented gap (keep a megabyte of daylight on each side)
 #endif
+#if defined(EMU68_CPURAM_LOW)
+#if (CPURAM_LOW_ROM_DDR_BASE != FPRESIDENT_ROM_DDR_BASE + 0x100000u) || (CPURAM_LOW_ROM_DDR_BASE + 0x100000u > A3D_HEAP_DDR_BASE)
+#error CPURAM_LOW_ROM_DDR_BASE has drifted out of the documented gap
+#endif
+#endif
 #if (A3D_HEAP_FW_VA < Z3RO_ALIAS_VA + 0x100000u)
 #error A3D_HEAP_FW_VA overlaps the firmware-private sections below it
 #endif
@@ -183,6 +211,18 @@ static inline unsigned feat2_dtree_offered(unsigned feats2, unsigned desc_ok)
 #define ZZ9000_VRAM_NC_VA     0xD8000000u
 #if (ZZ9000_VRAM_NC_VA < ZZ9000_VRAM_ALIAS_VA + 0x04000000u)
 #error ZZ9000_VRAM_NC_VA overlaps the cached VRAM alias
+#endif
+
+#define AXI_SEAM_PHYS         0xC0000000u   /* the h2f bridge's seam slave: fixed (Qsys / axi_seam_slave.v)          */
+#define AXI_SEAM_VA           0xF0000000u   /* where core #1 maps it (sections 0xF00-0xF1F)                          */
+#define AXI_SEAM_SPAN         0x02000000u   /* 32 MB                                                                 */
+#define A3D_GPU_PHYS          0xC2000000u
+#define A3D_GPU_VA            0xF2400000u   /* where core #1 maps it (section 0xF24, right above the HPS window)     */
+#if (AXI_SEAM_VA < 0xF0000000u) || (AXI_SEAM_VA & 0xFFFFFu) || (AXI_SEAM_VA + AXI_SEAM_SPAN > 0xF2000000u)
+#error "AXI_SEAM_VA: section-aligned, inside 0xF0000000+, below the HPS window (0xF2000000)"
+#endif
+#if (A3D_GPU_VA < 0xF2400000u) || (A3D_GPU_VA & 0xFFFFFu) || (A3D_GPU_VA + 0x100000u > 0xFF000000u)
+#error "A3D_GPU_VA: section-aligned, above the HPS window (0xF2000000-0xF23FFFFF), below the image / heap (0xFF0+)"
 #endif
 
 #define HDFBOX_DDR_BASE   0x27FF2000u

@@ -184,8 +184,9 @@ int __real_jit_levers_host_tick(void);
 L2S int __wrap_jit_levers_host_tick(void)
 {
     int r = __real_jit_levers_host_tick();
-    if ((++s_tick & 1023u) == 0u)
+    if ((++s_tick & 1023u) == 0u) {
         l2c1_poll();
+    }
     hostq_tick();
     return r;
 }

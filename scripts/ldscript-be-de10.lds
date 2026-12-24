@@ -43,6 +43,14 @@ SECTIONS
         __zzclut_start = .;
         *(.zzclut_textend)
         ASSERT(DEFINED(g_cpuram_low_rom_base) || ALIGN(__zzclut_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.377.3: .zzclut_textend crossed .rodata's page -- .rodata would move");
+        __palias_start = .;
+        *(.palias_textend)
+        *(.palias_textend_data)
+        ASSERT(DEFINED(g_cpuram_low_rom_base) || ALIGN(__palias_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.387: .palias_textend crossed .rodata's page -- .rodata would move");
+        __palias2_start = .;
+        *(.palias_textend2)
+        *(.palias_textend2_data)
+        ASSERT(DEFINED(g_cpuram_low_rom_base) || ALIGN(__palias_start, 0x1000) == ALIGN(., 0x1000), "fw 0.9.388: .palias_textend2 crossed .rodata's page -- .rodata would move");
     }
 
     .rodata ALIGN(0x1000) :
@@ -57,6 +65,7 @@ SECTIONS
         *(.boards.z3)
         *(.boards.z9)
         *(.boards)
+        *(.boards.zl)
         LONG(0)
         __boards_end = .;
     }
@@ -64,6 +73,14 @@ SECTIONS
 
     .sdata2 : { *(.sdata2) *(.sdata2.*) *(.gnu.linkonce.s2.*) }
     .sbss2  : { *(.sbss2) *(.sbss2.*) *(.gnu.linkonce.sb2.*) }
+
+    .late_pad ALIGN(0x20) :
+    {
+        *(.w26_late_text)
+        *(.w28_late_text)
+        *(.w28_late_data)
+    }
+    ASSERT(DEFINED(g_cpuram_low_rom_base) || ADDR(.late_pad) + SIZEOF(.late_pad) <= ALIGN(ADDR(.late_pad), 0x1000), "fw 0.9.390.8: .late_pad crossed .data's page -- .data, .mmu and .bss would move")
 
     .data ALIGN(0x1000) :
     {
@@ -83,7 +100,11 @@ SECTIONS
         *a3d_mgl.c.obj(.text .text.* .rodata .rodata.*)
         *mgl_stage.c.obj(.text .text.* .rodata .rodata.*)
         *(.a3d_late2_text)
+        *(.gmmu_late_text) *(.gmmu_late_rodata)
+        *(.w28_cold_text)
+        *(.lwpost_text)
     }
+    ASSERT((DEFINED(seam_lw_write) && !DEFINED(jit_fs_now)) ? ALIGN(seam_lw_write, 0x4000) == ALIGN(ADDR(.a3d_late) + SIZEOF(.a3d_late), 0x4000) : 1, "fw 0.9.392.3: .lwpost_text crossed the MMU table's 16 KB boundary -- .mmu and .bss would move")
 
     .sdata ALIGN(0x1000) :
     {
@@ -122,9 +143,14 @@ SECTIONS
         *a3d_heapb.c.obj(.bss .bss.* COMMON)
         *(.bss.~b*)
     }
+    .xmas_gap ALIGN(0x20) :
+    {
+        *(.xmas_tail_text) *(.xmas_tail_text.1)
+    }
+    ASSERT(SIZEOF(.xmas_gap) == 0 || ALIGN(ADDR(.xmas_gap) + SIZEOF(.xmas_gap), 0x1000) == ALIGN(ADDR(.bss) + SIZEOF(.bss), 0x1000), "fw 0.9.392.5: .xmas_gap crossed .bss's last page -- .a3d_tail and the heap would move")
     . = ALIGN(0x1000);
 
-    __bss_end = . ;
+    __bss_end = SIZEOF(.xmas_gap) ? ADDR(.xmas_gap) : . ;
 
     .a3d_tail ALIGN(0x20) :
     {
@@ -176,7 +202,9 @@ SECTIONS
         *(.b117_tail_rodata)
         *(.ptc_tail_text)
         *(.ptc_tail_data)
+        *(.b182_tail_text)
         *(.zzleg_tail_text)
+        *(.xmas_tail_data)
         __b117_end = .;
         . = __mglc_start + 0x4947C;
         *(.b162_tail_text)
@@ -191,6 +219,7 @@ SECTIONS
         *(.zzline_tail_text)
         *guest_mmu.c.obj(.text .text.* .rodata .rodata.* .data .data.*)
         *jit_gmmu_xl.c.obj(.text .text.* .rodata .rodata.* .data .data.*)
+        *(.w31_tail_text)
     }
     ASSERT(__mglc_end <= __mglc_start + 0x4947C, "the GL core outgrew its slot (fw 0.9.352): raise it by 0x2000")
     ASSERT(__hostq_end <= __mglc_start + 0x4947C, "the GL core + hostq.c outgrew the GL core's slot (fw 0.9.369): raise it by 0x2000")

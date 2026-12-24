@@ -282,6 +282,8 @@ void RA_SetDirtyM68kRegister(uint32_t **arm_stream, uint8_t m68k_reg)
     (void)arm_stream;
     LRU_M68kRegisters[m68k_reg & 15].rs_Dirty = 1;
 }
+
+
 void RA_DiscardM68kRegister(uint32_t **arm_stream, uint8_t m68k_reg)
 {
     if (LRU_M68kRegisters[m68k_reg].rs_Dirty)

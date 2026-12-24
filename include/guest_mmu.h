@@ -33,43 +33,10 @@ extern struct gmmu_sw g_gmmu_sw[2];      /* [0] supervisor, [1] user: what a swi
 extern volatile uint32_t g_gmmu_lever;
 extern volatile uint32_t g_gmmu_active;
 
-struct gmmu_stat {
-    uint32_t fills;        /* 4 KB pages installed from a table walk               */
-    uint32_t tt_fills;     /* 1 MB sections installed from a transparent register  */
-    uint32_t resets;       /* shadow wiped (control change, PFLUSH, pool full)     */
-    uint32_t pool_full;    /* ...of which: the L2 pool ran out                     */
-    uint32_t m_upgrades;   /* first write to a clean page: M set, page made RW     */
-    uint32_t passthru;     /* faults handed on with the PHYSICAL address (chipset, ROM, open bus) */
-    uint32_t unmapped;     /* phase 1: logical address with no translation (open bus)  */
-    uint32_t wprot;        /* phase 1: write to a write-protected page (dropped)       */
-    uint32_t unsupported;  /* phase 1: a mapping this phase cannot shadow              */
-    uint32_t last_bad_la;  /* the last logical address counted in the three above      */
-    /* phase 2 */
-    uint32_t faults;       /* 68k access faults delivered (data)                      */
-    uint32_t ifaults;      /* 68k access faults delivered (instruction fetch)         */
-    uint32_t imprecise;
-    uint32_t c_side;       /* refused accesses from firmware C (translator look-ahead, helpers): open bus */
-    uint32_t no_record;    /* refused accesses from emitted code with no record: open bus */
-    uint32_t dbl_fault;    /* the frame or the vector could not be reached (the 68k would halt) */
-    uint32_t xl_stops;     /* units ended before an instruction whose page is not mapped */
-    uint32_t refetch;
-    uint32_t last_fault_pc;   /* m68k PC of the last delivered fault                   */
-    uint32_t last_fault_la;   /* its fault address                                     */
-    uint32_t last_imprecise;  /* m68k PC of the last imprecise delivery                */
-    /* phase 2c / 3 */
-    uint32_t ptest;        /* PTESTR/PTESTW answered from a walk                     */
-    uint32_t plpa;         /* PLPAR/PLPAW                                            */
-    uint32_t pflush_page;
-    uint32_t code_flush;   /* ...of which the page's 64 KB held translated code: the JIT's units marked */
-    uint32_t space_sw;     /* C-side switches between the supervisor and user spaces  */
-    uint32_t s_refused;    /* user accesses to supervisor-only pages refused (split)    */
-    uint32_t user_wipes;   /* a new URP alone: only the user space wiped                */
-    uint32_t space_miss;   /* units entered in the other space: dropped, translated again */
-    uint32_t ctl_reqs;
-    uint32_t last_tc, last_urp, last_srp;   /* what the last one saw                  */
-    uint32_t l2_fills;     /* pages whose physical side the boot table maps through a coarse L2 table (DE10 $E, $D) */
-};
-extern struct gmmu_stat g_gmmu_stat;
+#if defined(DE10NANO)
+#define GMMU_ROOM(name, words, ...) __attribute__((naked, used, ##__VA_ARGS__)) static void name(void) \
+    { __asm__ volatile(".rept " #words "\n\tudf #0\n\t.endr"); }
+#endif
 
 int  gmmu_service(struct M68KState *m68k, uint32_t rq);
 
@@ -91,6 +58,7 @@ struct gmmu_frec {
     uint16_t flags;        /* GMMU_FREC_*                                                     */
 };
 #define GMMU_FREC_IFETCH 1u
+#define GMMU_FREC_MOVES  2u
 struct gmmu_ftab {
     uint32_t magic;        /* GMMU_FTAB_MAGIC                                                 */
     uint32_t n;
@@ -118,12 +86,21 @@ void gmmu_code_mark(uint32_t la);
 /* a unit at this m68k address dropped (src/M68k_Translator.c) */
 void M68K_DropUnitAt(uint16_t *pc);
 
+#define GMMU_FW_FLOOR_SEC  0xD00u
+#define GMMU_FW_FLOOR_VA   (GMMU_FW_FLOOR_SEC << 20)
+
 void gmmu_reserve(uint32_t va, uint32_t mb);
 void gmmu_boot_changed(void);
 
+#define GMMU_PALIAS_SEC  0xDFBu      /* + 0xDFC: the command block */
+#define GMMU_PMAINT_SEC  0xDFDu      /* a buffer's megabyte for the cache maintenance */
+volatile uint32_t *gmmu_phys_map(uint32_t gp, uint32_t len);
+int  gmmu_phys_maint(uint32_t gp, uint32_t len, int inval_only);
+void gmmu_phys_unmap(void);
+#define SHARE_DB_CMD_LEN 32u
+
 void gmmu_off(void);
 void gmmu_reset(struct M68KState *m);
-void gmmu_publish(void);
 int  jit_gmmu_lever_apply(uint32_t feats2, int ok);
 
 void     gmmu_space_sync(struct M68KState *m);   /* the space SR.S names                          */

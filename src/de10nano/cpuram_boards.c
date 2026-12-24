@@ -15,6 +15,12 @@
 extern uint32_t mmu_table[4096];
 extern void arm_flush_cache(uintptr_t addr, uint32_t length);
 
+#ifdef EMU68_CPURAM_LOW
+uint32_t g_cpuram_z3_base = 0;
+uint32_t g_cpuram_low_ready = 0;
+uint32_t g_cpuram_low_pending = 0;
+#endif
+
 static void map(struct ExpansionBoard *board)
 {
     uint32_t base = board->map_base;
@@ -33,6 +39,10 @@ static void map(struct ExpansionBoard *board)
     asm volatile("mcr p15,0,%0,c8,c7,0" :: "r"(0u));   /* TLBIALL */
     asm volatile("mcr p15,0,%0,c7,c5,6" :: "r"(0u));   /* BPIALL  */
     asm volatile("dsb; isb" ::: "memory");
+#ifdef EMU68_CPURAM_LOW
+    if (board->is_z3)
+        g_cpuram_z3_base = base;
+#endif
 
     kprintf("[BOARD] Emu68-A9 CPU RAM (%s) MAPPED by AmigaOS: m68k $%08x (%u MB) -> phys %08x\n",
             board->is_z3 ? "Z3" : "Z2", base, mb, phys);
@@ -65,7 +75,11 @@ static void * __attribute__((used, section(".boards.z2"))) _z2 = &z2_board;
 
 static uint16_t z3_rom[32] = {
     0xa000,   /* reg0  $E80000 er_Type: Zorro-III, add mem, no ROM (literal 0xA)          */
+#ifdef EMU68_CPURAM_LOW
+    0x3000,
+#else
     0x4000,   /* reg1  $E80002 256 MB extended size (literal 0x4; 0x3 = 128 MB)           */
+#endif
     0xe000,   /* reg2  $E80004 ProductID hi -> inv 0x1  (product 0x10)                    */
     0xf000,   /* reg3  $E80006 (default 0xF) -> inv 0x0 (product lo)                      */
     0x0000,   /* reg4  $E80008 mem card, not silenceable, extended size -> inv 0xF        */
@@ -81,8 +95,59 @@ static uint16_t z3_rom[32] = {
     0xf000, 0xf000, 0xf000, 0xf000,                   /* reg14..17 default               */
     0xf000, 0xf000, 0xf000, 0xf000,                   /* reg18..1B default               */
 };
-static struct ExpansionBoard z3_board = { z3_rom, 256u * 1024 * 1024, 0, /*is_z3*/1, /*enabled*/KS_FASTRAM_ENABLED, map };
+static struct ExpansionBoard z3_board = { z3_rom, Z3FAST_SIZE_MB * 1024u * 1024u, 0, /*is_z3*/1, /*enabled*/KS_FASTRAM_ENABLED, map };
 static void * __attribute__((used, section(".boards.z3"))) _z3 = &z3_board;
+
+#ifdef EMU68_CPURAM_LOW
+static uint32_t bmap_gen;
+static uint32_t bmap_nib(const uint8_t *r, uint32_t reg, int inv) /* autoconfig register `reg`: the high nibble of byte 2*reg */
+{
+    uint32_t n = (uint32_t)r[reg * 2u] >> 4;
+    return inv ? (~n & 0xFu) : n;
+}
+static uint32_t bmap_ddr(uint32_t m68k)                           /* the DDR a section maps there (0 = no section) */
+{
+    uint32_t e = mmu_table[m68k >> 20];
+    return ((e & 3u) == 2u) ? (e & 0xFFF00000u) : 0u;
+}
+void cpuram_bmap_publish(void)
+{
+    extern struct ExpansionBoard **board;
+    volatile uint32_t *m = (volatile uint32_t *)(LAUNCH_HEALTH_MIRROR_VA + BMAP_OFFSET);
+    uint32_t n = 0;
+    m[0] = 0;                                               /* invalid while it is rewritten */
+    if (board)
+        for (int i = 0; board[i] && n < BMAP_MAX - 1u; i++) {
+            const struct ExpansionBoard *b = board[i];
+            const uint8_t *r = (const uint8_t *)b->rom_file;
+            volatile uint32_t *e = m + 4u + n * 4u;
+            n++;
+            if (!r) { e[0] = b->map_base; e[1] = 0u; e[2] = 0u; e[3] = 0u; continue; }   /* (a forwarded board: no nibbles here) */
+            uint32_t type = (bmap_nib(r, 0, 0) << 4) | bmap_nib(r, 1, 0);
+            uint32_t ext = bmap_nib(r, 4, 1) & 2u;          /* er_Flags bit 5 (ERFF_EXTENDED: Z3 sizes from 16 MB) */
+            uint32_t code = type & 7u, size;
+            if ((type & 0xC0u) == 0x80u && ext) size = (code < 7u) ? (0x01000000u << code) : 0u;
+            else size = code ? (0x8000u << code) : 0x00800000u;
+            uint32_t id = (bmap_nib(r, 8, 1) << 28) | (bmap_nib(r, 9, 1) << 24) | (bmap_nib(r, 10, 1) << 20)
+                        | (bmap_nib(r, 11, 1) << 16) | (bmap_nib(r, 2, 1) << 4) | bmap_nib(r, 3, 1);
+            e[0] = b->map_base; e[1] = size; e[2] = b->map_base ? bmap_ddr(b->map_base) : 0u; e[3] = id;
+        }
+    {
+        volatile uint32_t *e = m + 4u + n * 4u;
+        e[0] = CPURAM_LOW_M68K; e[1] = CPURAM_LOW_MB << 20; e[2] = g_cpuram_low_ready ? bmap_ddr(CPURAM_LOW_M68K) : 0u;
+        e[3] = 0x43505241u;                                 /* 'CPRA' */
+        n++;
+    }
+    m[1] = ++bmap_gen;
+    m[2] = 1u | (g_cpuram_low_ready ? 0x100u : 0u);
+    m[3] = n;
+    arm_flush_cache((uintptr_t)m, BMAP_END - BMAP_OFFSET);
+    asm volatile("dsb" ::: "memory");
+    m[0] = BMAP_MAGIC;                                      /* magic LAST */
+    arm_flush_cache((uintptr_t)m, 4);
+    asm volatile("dsb" ::: "memory");
+}
+#endif
 
 void cpuram_boards_reset(void)
 {
@@ -107,6 +172,9 @@ void cpuram_boards_reset(void)
 #ifdef EMU68_A3D
     { extern void a3d_fw_guest_reset(void); a3d_fw_guest_reset(); }
 #endif
+#if defined(EMU68_CPURAM_LOW) && defined(DE10NANO)
+    { extern void cpuram_low_board_unmap(void); cpuram_low_board_unmap(); }
+#endif
 
     if (board) {
         for (int i = 0; board[i]; i++) {
@@ -126,4 +194,8 @@ void cpuram_boards_reset(void)
         asm volatile("dsb; isb" ::: "memory");
     }
     board_idx = 0;                                          /* re-arm the ConfigChain walk */
+#ifdef EMU68_CPURAM_LOW
+    g_cpuram_z3_base = 0;
+    cpuram_bmap_publish();
+#endif
 }

@@ -549,6 +549,7 @@ void arm_dcache_invalidate(uintptr_t addr, uint32_t length)
 #else
 
 #if defined(EMU68_GUEST_MMU) && !defined(__aarch64__)
+#include "guest_mmu.h"
 extern volatile uint32_t g_gmmu_active;
 static inline int gmmu_va_unmapped(uintptr_t va)
 {
@@ -558,7 +559,7 @@ static inline int gmmu_va_unmapped(uintptr_t va)
 }
 static int gmmu_range_unmapped(uintptr_t addr, uintptr_t top)
 {
-        if (!g_gmmu_active || addr >= 0xC0000000u) return 0;
+        if (!g_gmmu_active || addr >= GMMU_FW_FLOOR_VA) return 0;
         for (uintptr_t a = addr & ~(uintptr_t)4095; a < top; a += 4096)
                 if (gmmu_va_unmapped(a)) return 1;
         return 0;
@@ -576,7 +577,6 @@ static void gmmu_l1d_clean_inval_all(void)
                         __asm__ volatile("mcr p15, 0, %0, c7, c14, 2" :: "r"((w << la) | (st << lb)) : "memory");
         __asm__ volatile("dsb" ::: "memory");
 }
-uint32_t g_gmmu_cm_fallbacks;
 #endif
 void arm_flush_cache(uintptr_t addr, uint32_t length)
 {
@@ -619,14 +619,18 @@ void arm_dcache_invalidate(uintptr_t addr, uint32_t length)
 #if defined(EMU68_GUEST_MMU) && !defined(__aarch64__)
 void arm_flush_cache_guest(uintptr_t addr, uint32_t length)
 {
-        if (gmmu_range_unmapped(addr, addr + length)) { g_gmmu_cm_fallbacks++; gmmu_l1d_clean_inval_all(); return; }
+        if (gmmu_range_unmapped(addr, addr + length)) { gmmu_l1d_clean_inval_all(); return; }
         arm_flush_cache(addr, length);
 }
 void arm_dcache_invalidate_guest(uintptr_t addr, uint32_t length)
 {
-        if (gmmu_range_unmapped(addr, addr + length)) { g_gmmu_cm_fallbacks++; return; }
+        if (gmmu_range_unmapped(addr, addr + length)) { return; }
         arm_dcache_invalidate(addr, length);
 }
+#ifdef GMMU_ROOM
+GMMU_ROOM(gmmu_room_cm, 9)
+uint32_t gmmu_room_cm_word;
+#endif
 #endif
 
 #endif

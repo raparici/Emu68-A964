@@ -52,6 +52,7 @@ B166_TEXT static uint8_t jf_F(uint8_t *mod)
         *mod = s.mod_fpsr;
     return s.reg_fpsr;
 }
+
 int  jf_flags_free(void);
 void jf_flags_drain(uint32_t **arm_stream);
 
@@ -363,7 +364,22 @@ B166_TEXT static unsigned jf_class(uint16_t op, uint16_t op2)
 }
 
 #if defined(DE10NANO)
+#ifdef EMU68_CPURAM_LOW
+#include "amiga_memmap.h"
+extern uint32_t g_cpuram_z3_base, g_cpuram_low_ready;
+static inline uint32_t jm_z3(void)
+{
+    uint32_t b = g_cpuram_z3_base;
+    return (b && !(b & ((Z3FAST_SIZE_MB << 20) - 1u))) ? b : Z3FAST_M68K_BASE;
+}
+static inline int jm_fast(uint32_t a)
+{
+    return (a >= 0x00200000u && a < 0x00A00000u) || (a - jm_z3() < (Z3FAST_SIZE_MB << 20))
+        || (g_cpuram_low_ready && a - CPURAM_LOW_M68K < (CPURAM_LOW_MB << 20));
+}
+#else
 static inline int jm_fast(uint32_t a) { return (a >= 0x00200000u && a < 0x00A00000u) || (a >= 0x40000000u && a < 0x50000000u); }
+#endif
 #else
 static inline int jm_fast(uint32_t a) { return (a >= 0x00200000u && a < 0x3F000000u) || a >= 0xFF000000u; }
 #endif
@@ -485,7 +501,10 @@ B166_TEXT static uint32_t *jm_put(uint32_t *q, unsigned n0, const uint32_t *w, u
 /* eor r9, rb, #K ; tst r9, #M -- Z set when rb is in the window and word-aligned */
 B166_TEXT static uint32_t *jm_guard(uint32_t *p, uint8_t rb)
 {
-#if defined(DE10NANO)
+#if defined(DE10NANO) && defined(EMU68_CPURAM_LOW)
+    *p++ = _eor_val(9, rb, jm_z3());
+    *p++ = _tst_val(9, 0xF8000003u);
+#elif defined(DE10NANO)
     *p++ = _eor_val(9, rb, 0x40000000u);
     *p++ = _tst_val(9, 0xF0000003u);                 /* the top nibble 4, the low two bits 0 */
 #else

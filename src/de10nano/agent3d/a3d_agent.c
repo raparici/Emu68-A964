@@ -1795,6 +1795,14 @@ uint32_t a3d_chunks_held(void)
     return g_held[0].n + g_held[1].n;
 }
 
+A3D_B117_TEXT void a3d_reset_fences(void)
+{
+    a3d_tex_retired_flush();
+    g_fence = 0;
+    g_done_polled = 0;
+    a3d_tex_completed(0);                   /* (no texture or block is left: only g_tex_done back to 0) */
+}
+
 void a3d_reset_all(void)
 {
     memset(g_present, 0, sizeof(g_present));
@@ -1826,7 +1834,7 @@ void a3d_reset_all(void)
     a3d_state_epoch++;
     a3d_poll_dirty = 1;
     a3d_chains_release();
-    a3d_tex_retired_flush();
+    a3d_reset_fences();
     a3d_cnt.contexts = 0;
 }
 

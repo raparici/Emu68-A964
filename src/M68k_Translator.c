@@ -1019,13 +1019,26 @@ struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit)
     return unit;
 }
 
-int jit_soft_verify(struct M68KTranslationUnit *u)
+#ifdef EMU68_GUEST_MMU
+#define JV_LATE __attribute__((section(".gmmu_late_text"), noinline))
+#define JV_CAP  4u
+_Static_assert(JV_CAP >= 2u, "JV_CAP: the parked unit the caller walked past is never the one capped");
+JV_LATE void jit_drop_at(uint16_t *pc, struct List *bucket);
+JV_LATE struct M68KTranslationUnit *jit_soft_park(struct M68KTranslationUnit *u);
+#endif
+
+struct M68KTranslationUnit *jit_soft_verify(struct M68KTranslationUnit *u)
 {
     uint32_t crc = CalcCRC32(u->mt_M68kLow, u->mt_M68kHigh);
     if (crc == u->mt_CRC32Full) {
         jit_unit_unmark(u);
-        return 1;
+        return u;
     }
+#ifdef EMU68_GUEST_MMU
+    if (g_gmmu_active) {
+        return jit_soft_park(u);
+    }
+#endif
     REMOVE(&u->mt_LRUNode);
     REMOVE(&u->mt_HashNode);
     jit_evict_flush(u);
@@ -1052,24 +1065,13 @@ void M68K_InvalidateAllUnits(void)
 }
 
 #ifdef EMU68_GUEST_MMU
+#define JV_DROP_PAD "35"
 void M68K_DropUnitAt(uint16_t *pc)
 {
+    asm volatile("b 1f\n\t.rept " JV_DROP_PAD "\n\tnop\n\t.endr\n1:");   /* (the pad, jumped over) */
     uintptr_t hash = (uintptr_t)pc;
     hash = (hash ^ (hash >> 16)) & 0xffff;
-    struct M68KTranslationUnit *n;
-    ForeachNode(&ICache[hash], n)
-    {
-        if (((uintptr_t)n->mt_M68kAddress & ~(uintptr_t)1u) == (uintptr_t)pc)
-        {
-            REMOVE(&n->mt_LRUNode);
-            REMOVE(&n->mt_HashNode);
-            jit_evict_flush(n);
-            a1_tlsf_free(jit_tlsf, n);
-            __m68k_state->JIT_UNIT_COUNT--;
-            __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
-            return;
-        }
-    }
+    jit_drop_at(pc, &ICache[hash]);
 }
 #endif
 
@@ -1101,7 +1103,7 @@ struct M68KTranslationUnit *M68K_GetTranslationUnit(uint16_t *m68kcodeptr)
         uintptr_t key = (uintptr_t)n->mt_M68kAddress;
         if ((key & ~(uintptr_t)1u) == (uintptr_t)m68kcodeptr)
         {
-            if (__builtin_expect((key & 1u) != 0u, 0) && !jit_soft_verify(n))
+            if (__builtin_expect((key & 1u) != 0u, 0) && !(n = jit_soft_verify(n)))
                 break;
             /* Unit found? Move it to the front of LRU list */
             unit = n;
@@ -1508,4 +1510,56 @@ __asm__(".pushsection .r10c2_tail_rodata,\"a\",%progbits\n"
         "\t.popsection\n");
 #else
 uintptr_t M68K_Translate_sel(uint16_t *m68kcodeptr) { return M68K_Translate(m68kcodeptr); }
+#endif
+
+#ifdef EMU68_GUEST_MMU
+static JV_LATE void jv_free(struct M68KTranslationUnit *u)
+{
+    REMOVE(&u->mt_LRUNode);
+    REMOVE(&u->mt_HashNode);
+    jit_evict_flush(u);
+    a1_tlsf_free(jit_tlsf, u);
+    __m68k_state->JIT_UNIT_COUNT--;
+    __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
+}
+JV_LATE struct M68KTranslationUnit *jit_soft_park(struct M68KTranslationUnit *u)
+{
+    const uintptr_t key = (uintptr_t)u->mt_M68kAddress & ~(uintptr_t)1u;
+    struct M68KTranslationUnit *s;
+    uint32_t n = 1u;
+    for (s = (struct M68KTranslationUnit *)u->mt_HashNode.ln_Succ; s->mt_HashNode.ln_Succ;
+         s = (struct M68KTranslationUnit *)s->mt_HashNode.ln_Succ) {
+        const uintptr_t k = (uintptr_t)s->mt_M68kAddress;
+        if ((k & ~(uintptr_t)1u) != key)
+            continue;
+        n++;
+        if (!(k & 1u) || CalcCRC32(s->mt_M68kLow, s->mt_M68kHigh) == s->mt_CRC32Full) {
+            struct Node *h = &s->mt_HashNode;            /* its bucket: back to the list's head node (ln_Pred 0) */
+            while (h->ln_Pred) h = h->ln_Pred;
+            jit_unit_unmark(s);
+            REMOVE(&s->mt_HashNode);
+            ADDHEAD((struct List *)h, &s->mt_HashNode);
+            return s;
+        }
+    }
+    while (n >= JV_CAP) {
+        struct M68KTranslationUnit *last = u;
+        for (s = u; s->mt_HashNode.ln_Succ; s = (struct M68KTranslationUnit *)s->mt_HashNode.ln_Succ)
+            if (((uintptr_t)s->mt_M68kAddress & ~(uintptr_t)1u) == key)
+                last = s;
+        jv_free(last);
+        n--;
+    }
+    return 0;
+}
+JV_LATE void jit_drop_at(uint16_t *pc, struct List *bucket)
+{
+    struct M68KTranslationUnit *n, *nx;
+    ForeachNodeSafe(bucket, n, nx)
+    {
+        const uintptr_t k = (uintptr_t)n->mt_M68kAddress;
+        if ((k & ~(uintptr_t)1u) == (uintptr_t)pc)
+            jv_free(n);
+    }
+}
 #endif

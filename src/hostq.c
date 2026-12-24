@@ -31,7 +31,7 @@ uint32_t a3d_plat_gpu_rd(uint32_t off);
 #define HQ_A3D_BE_FABRIC  2u                /* a3d_abi.h A3D_BE_FABRIC */
 #define HQ_FAB_STATUS     0x010u            /* a3d_be_fabric.c FAB_STATUS: read-only */
 #endif
-#define HQ_SEAM_STATUS    (0xC0000000u + 0x10u)   /* chipset_backend_axi.c AXI_SEAM_BASE + OFF_STATUS: the non-blocking alias */
+#define HQ_SEAM_STATUS    (AXI_SEAM_VA + 0x10u)
 #else
 #define HQ_DE10 0
 #endif

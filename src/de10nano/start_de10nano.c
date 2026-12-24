@@ -23,6 +23,10 @@
 #include "amiga_memmap.h"
 #include "jit_levers.h"
 #include "OMMX.h"
+#ifdef EMU68_CPURAM_LOW
+#include "cpuram_win.h"
+extern uint32_t g_cpuram_z3_base, g_cpuram_low_ready;   /* src/de10nano/cpuram_boards.c */
+#endif
 
 void _start();
 
@@ -86,10 +90,31 @@ extern void * tmp_stack_ptr;
 #define RSTMGR_PHYS       0xFFD05000u   /* Reset Manager (mpumodrst @ +0x10?)      */
 #define SYSMGR_PHYS       0xFFD08000u   /* System Manager (cpu1 start addr)        */
 
-#ifndef AXI_SEAM_BASE
-#define AXI_SEAM_BASE     0xC0000000u
+#define AXI_SEAM_BASE     AXI_SEAM_VA   /* the VA (amiga_memmap.h) */
+#ifdef EMU68_GUEST_MMU
+#if (SHARE_FW_VA < GMMU_FW_FLOOR_VA) || (Z3RO_ALIAS_VA < GMMU_FW_FLOOR_VA) || (A3D_HEAP_FW_VA < GMMU_FW_FLOOR_VA) \
+    || (ZZ9000_VRAM_ALIAS_VA < GMMU_FW_FLOOR_VA) || (ZZ9000_VRAM_NC_VA < GMMU_FW_FLOOR_VA) \
+    || (AXI_SEAM_VA < GMMU_FW_FLOOR_VA) || (A3D_GPU_VA < GMMU_FW_FLOOR_VA) || (HPS_PERIPH_VIRT < GMMU_FW_FLOOR_VA)
+#error "a firmware-private VA window sits below the guest-MMU floor (guest_mmu.h GMMU_FW_FLOOR_SEC)"
 #endif
-#define AXI_SEAM_SPAN     0x02000000u
+#endif
+
+#if defined(__arm__) && !defined(__aarch64__)
+#define B182_TEXT __attribute__((section(".b182_tail_text"), noinline))
+#else
+#define B182_TEXT __attribute__((noinline))
+#endif
+static B182_TEXT void b182_map_fpga_windows(void)
+{
+    volatile uint32_t *t = mmu_table;              /* (volatile: plain loops, not -O3's unrolled NEON stores: the room is small) */
+    for (unsigned s = 0xC00u; s < 0xD00u; s++)
+        t[s] = MMU_TRAP;
+    for (unsigned i = 0; i < (AXI_SEAM_SPAN >> 20); i++)
+        t[(AXI_SEAM_VA >> 20) + i] = (AXI_SEAM_PHYS + (i << 20)) | MMU_DEVICE;
+}
+#define B182_NOP8  "nop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\tnop\n\t"
+#define B182_NOP32 B182_NOP8 B182_NOP8 B182_NOP8 B182_NOP8
+#define B182_BOOT_PAD() __asm__ volatile(B182_NOP32 B182_NOP32 B182_NOP32 B182_NOP32)
 
 #ifdef EMU68_CHIP_WINDOW
 volatile uint32_t g_chip_window = 1;
@@ -97,8 +122,8 @@ static void chip_window_remap(int on)
 {
     extern uint32_t mmu_table[4096];
     if (on) {
-        mmu_table[0] = (AXI_SEAM_BASE + 0x00800000u) | MMU_DEVICE | 0x8000u | 0x10u;  /* RO; XN */
-        mmu_table[1] = (AXI_SEAM_BASE + 0x00900000u) | MMU_DEVICE | 0x8000u | 0x10u;
+        mmu_table[0] = (AXI_SEAM_PHYS + 0x00800000u) | MMU_DEVICE | 0x8000u | 0x10u;
+        mmu_table[1] = (AXI_SEAM_PHYS + 0x00900000u) | MMU_DEVICE | 0x8000u | 0x10u;
     } else {
         mmu_table[0] = MMU_TRAP;   /* chip via the trap/Via-B slow path (compat) */
         mmu_table[1] = MMU_TRAP;
@@ -278,11 +303,8 @@ void boot(uintptr_t dummy, uintptr_t arch, uintptr_t atags, uintptr_t dummy2)
         mmu_table[sec] = (HPS_PERIPH_PHYS + (i << 20)) | MMU_DEVICE;
     }
 
-    /* FPGA AXI seam window: identity (virtual == physical), device. */
-    for (unsigned i = 0; i < (AXI_SEAM_SPAN >> 20); i++) {
-        unsigned sec = (AXI_SEAM_BASE >> 20) + i;
-        mmu_table[sec] = ((AXI_SEAM_BASE) + (i << 20)) | MMU_DEVICE;
-    }
+    b182_map_fpga_windows();
+    B182_BOOT_PAD();
 
     arm_flush_cache((intptr_t)mmu_table, sizeof(mmu_table));
 
@@ -401,6 +423,10 @@ void boot(uintptr_t dummy, uintptr_t arch, uintptr_t atags, uintptr_t dummy2)
         for (unsigned i = 0; i < Z3FAST_SIZE_MB; i++)
             mmu_table[(Z3FAST_M68K_BASE >> 20) + i] =
                 (Z3FAST_DDR_BASE + (i << 20)) | MMU_FASTRAM;
+#ifdef EMU68_CPURAM_LOW
+        for (unsigned i = Z3FAST_SIZE_MB; i < Z3FAST_DDR_SPAN_MB; i++)
+            mmu_table[(Z3FAST_M68K_BASE >> 20) + i] = MMU_TRAP;
+#endif
         kprintf("[BOOT] Z3 CPU RAM: m68k %08x (backing phys %08x, %u MB)\n",
                 Z3FAST_M68K_BASE, Z3FAST_DDR_BASE, Z3FAST_SIZE_MB);
 

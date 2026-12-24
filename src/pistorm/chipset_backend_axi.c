@@ -15,9 +15,7 @@
 
 #ifdef CHIPSET_AXI
 
-#ifndef AXI_SEAM_BASE
-#define AXI_SEAM_BASE   0xC0000000u
-#endif
+#define AXI_SEAM_BASE   AXI_SEAM_VA
 
 #define OFF_ADDR    0x00u          /* m68k word addr (addr>>1) */
 #define OFF_WDATA   0x04u          /* 16/32-bit write data (m68k order; 32-bit iff longword) */
@@ -73,6 +71,7 @@ static inline void seam_done_reseed(void)
 static volatile int g_seam_in_reset;
 
 volatile int g_reset_latched;
+
 static void seam_wait_reset_release(void)
 {
     uint32_t guard = 200000u;    /* OVL stretch is 10.24 us; external resets are ms-scale */
@@ -96,7 +95,11 @@ static void seam_drain(void)
         do { r = SEAM_RD(OFF_RESULT); } while ((r & RES_BUSY) && --guard);
         if (!(r & RES_BUSY) && (r & RES_CERR) && attempt < (int)XACT_CERR_RETRIES) {
             SEAM_WR(OFF_ADDR,  g_xact_p_addr >> 1);
+#ifdef EMU68_POST_LW
+            SEAM_WR(OFF_WDATA, g_xact_p_data);
+#else
             SEAM_WR(OFF_WDATA, g_xact_p_data & 0xffffu);
+#endif
             asm volatile("dsb" ::: "memory");
             SEAM_TRIGGER(g_xact_p_ctrl);
             asm volatile("dsb" ::: "memory");
@@ -272,6 +275,25 @@ static uint32_t transport_xact_lw(uint32_t dir, uint32_t addr, uint32_t data)
     }
 }
 
+#ifdef EMU68_POST_LW
+#define LWPOST_TEXT __attribute__((section(".lwpost_text"), noinline))
+LWPOST_TEXT uint32_t seam_lw_write(uint32_t dir, uint32_t addr, uint32_t data)
+{
+    if (addr >= 0x00200000u || __builtin_expect(g_seam_in_reset, 0))
+        return transport_xact_lw(dir, addr, data);
+    uint32_t ctrl = dir | CTRL_BE_LO | CTRL_BE_HI | CTRL_LONGWORD;
+    seam_drain();                          /* retire the previous posted write: a busy engine drops a trigger */
+    SEAM_WR(OFF_ADDR, addr >> 1);
+    SEAM_WR(OFF_WDATA, data);              /* full 32-bit longword (hi=A, lo=A+2) */
+    asm volatile("dsb" ::: "memory");      /* order the setup before the trigger */
+    SEAM_TRIGGER(ctrl);
+    g_xact_p_addr = addr; g_xact_p_data = data; g_xact_p_ctrl = ctrl;
+    g_xact_pending = 1;
+    asm volatile("dsb" ::: "memory");
+    return 0;
+}
+#endif
+
 static inline int transport_ipl(void)
 {
     uint32_t r = SEAM_RD(OFF_IPL);
@@ -307,7 +329,11 @@ void ps_write_16(unsigned int address, unsigned int data)
 void ps_write_32(unsigned int address, unsigned int value)
 {
     if (!(address & 1)) {
+#ifdef EMU68_POST_LW
+        seam_lw_write(CTRL_WRITE, address, value);
+#else
         transport_xact_lw(CTRL_WRITE, address, value);
+#endif
         return;
     }
     ps_write_16(address,     (value >> 16) & 0xffff);

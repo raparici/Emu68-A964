@@ -51,7 +51,6 @@
 uint32_t a3d_fab_fe_force;
 A3D_B117_BSS uint32_t a3d_fab_c32_off;
 A3D_B117_BSS uint32_t a3d_fab_zskip_off;
-#define FAB_NEG(x) 0u
 
 typedef struct fab_set
 {
@@ -74,13 +73,11 @@ static uint32_t g_ctrl;
 static A3D_B117_BSS uint32_t g_c32;
 static A3D_B117_BSS uint32_t g_zskip;
 
-#define FAB_NEG_NOCSWAP 0u
-#define FAB_NEG_NOC32 0u
 static uint32_t fab_ctrl_bits(uint32_t cswap, uint32_t c32)
 {
-    return (FAB_NEG(a3d_fab_neg_noswap) ? 0u : FAB_CTRL_SWAP) | FAB_CTRL_ENABLE
-           | (cswap && g_cswap && !FAB_NEG_NOCSWAP ? FAB_CTRL_CSWAP : 0u)
-           | (c32 && g_c32 && !FAB_NEG_NOC32 ? FAB_CTRL_C32 | FAB_CTRL_CORD(c32 - 1u) : 0u);
+    return (FAB_CTRL_SWAP) | FAB_CTRL_ENABLE
+           | (cswap && g_cswap ? FAB_CTRL_CSWAP : 0u)
+           | (c32 && g_c32 ? FAB_CTRL_C32 | FAB_CTRL_CORD(c32 - 1u) : 0u);
 }
 
 static uint32_t fab_rd(uint32_t off)
@@ -148,7 +145,7 @@ static void fab_kick(void)
             n = &g_q[i];
     if (n == 0)
         return;
-    if (a3d_tex_l2_dirty && !FAB_NEG(a3d_fab_neg_nol2inv))
+    if (a3d_tex_l2_dirty)
     {
         fab_wr(FAB_L2_INV, 1u);         /* texels the ARM wrote: the shared cache must not hold their old lines */
         a3d_cnt.fab_l2inv++;
@@ -230,7 +227,7 @@ static int fab_poll(void)
     if (r == 0)
         return 0;
     g_polls++;
-    if (FAB_NEG(a3d_fab_neg_nofence) || fab_rd(FAB_FENCE_DONE) == r->seq)
+    if (fab_rd(FAB_FENCE_DONE) == r->seq)
     {
         fab_retire(r);
         return 1;

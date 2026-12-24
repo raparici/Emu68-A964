@@ -281,8 +281,23 @@ void m68k_icache_announce(void)
     }
 }
 
+#if defined(EMU68_GUEST_MMU) && defined(EMU68_DSET_MMUOFF)
+void w28_mark_all(void);
+#if   defined(EMU68_ROM_EXEMPT)
+void w38_cflush(void);
+#define W31_STROBE() w38_cflush()
+#else
+#define W31_STROBE() w28_mark_all()
+#endif
+#if defined(DE10NANO)
+#define W31_CACR_PAD "27"
+#endif
+#endif
 void m68k_do_cacr(struct M68KState *m68k)
 {
+#ifdef W31_CACR_PAD
+    asm volatile("b 1f\n\t.rept " W31_CACR_PAD "\n\tnop\n\t.endr\n1:");
+#endif
     uint32_t val = BE32(m68k->CACR_VAL);
 
     if (CPUMODEL_HAS_040_REGS(CpuModel)) {
@@ -298,7 +313,11 @@ void m68k_do_cacr(struct M68KState *m68k)
         m68k->CACR_RDPC = 0;                                         /* the read is consumed by this write */
         if (val & CACR_CLEAR_ANY)
         {
+#if defined(EMU68_GUEST_MMU) && defined(EMU68_DSET_MMUOFF)
+            W31_STROBE();
+#else
             jit_flush_all_guest();
+#endif
             if (jitmode_verifies(g_jit_mode))
             {
                 g_smc_announce_saved = 1;
@@ -573,6 +592,9 @@ int bltpace_wait_ticks(uint32_t n)
 }
 
 static uint16_t jl_live_gen_seen = 0;
+#ifdef GMMU_ROOM
+GMMU_ROOM(gmmu_room_tick, 1)
+#endif
 int jit_levers_host_tick(void)
 {
     int dropped = 0;
@@ -607,9 +629,6 @@ int jit_levers_host_tick(void)
             g_jit_levers_dirty = 1;
         }
     }
-#ifdef EMU68_GUEST_MMU
-    gmmu_publish();
-#endif
     /* (c) the readback, whenever something changed */
     if (g_jit_levers_dirty) { g_jit_levers_dirty = 0; jit_levers_publish(); }
     return dropped;
@@ -638,3 +657,11 @@ void jit_levers_mirror(struct M68KState *m68k)
 }
 
 #endif /* !__aarch64__ */
+
+#if defined(EMU68_GUEST_MMU) && defined(EMU68_DSET_MMUOFF)
+void jit_flush_all_walk(void);
+__attribute__((section(".w28_cold_text"), noinline, flatten, optimize("Os"))) void jit_flush_all_walk(void)
+{
+    jit_flush_all_guest();
+}
+#endif

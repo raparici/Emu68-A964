@@ -97,15 +97,14 @@ uint32_t a3d_plat_cycles_per_ms(void)
     return g_cntfrq_hz / 1000u;             /* PMCCNTR's rate (x 1/64 under PMCR.D, hps_cntfrq_hz) */
 }
 
-#define A3D_GPU_PHYS    0xC2000000u
 static uint32_t g_gpu_mapped;
 
 int a3d_plat_gpu_map(void)
 {
     if (!g_gpu_mapped)
     {
-        mmu_table[A3D_GPU_PHYS >> 20] = A3D_GPU_PHYS | MMU_DEVICE;
-        arm_flush_cache((uintptr_t)&mmu_table[A3D_GPU_PHYS >> 20], 4u);
+        mmu_table[A3D_GPU_VA >> 20] = A3D_GPU_PHYS | MMU_DEVICE;
+        arm_flush_cache((uintptr_t)&mmu_table[A3D_GPU_VA >> 20], 4u);
         __asm__ volatile("dsb" ::: "memory");
         __asm__ volatile("mcr p15,0,%0,c8,c7,0" :: "r"(0u));       /* TLBIALL, as the heap's mapping does */
         __asm__ volatile("mcr p15,0,%0,c7,c5,6" :: "r"(0u));       /* BPIALL  */
@@ -117,12 +116,12 @@ int a3d_plat_gpu_map(void)
 
 uint32_t a3d_plat_gpu_rd(uint32_t off)
 {
-    return rd32le(A3D_GPU_PHYS + (off & 0xFFCu));
+    return rd32le(A3D_GPU_VA + (off & 0xFFCu));
 }
 
 void a3d_plat_gpu_wr(uint32_t off, uint32_t v)
 {
-    wr32le(A3D_GPU_PHYS + (off & 0xFFCu), v);
+    wr32le(A3D_GPU_VA + (off & 0xFFCu), v);
 }
 
 void a3d_plat_gpu_relax(void)
@@ -164,7 +163,11 @@ A3D_TAIL_CALL static void a3d_fw_stage_nc(void)
 static int a3d_fw_fast_backing(uint32_t phys)
 {
     return (phys >= FASTRAM_DDR_BASE && phys - FASTRAM_DDR_BASE < (Z2_AUTOCONF_MB << 20))
+#ifdef EMU68_CPURAM_LOW
+        || (phys >= Z3FAST_DDR_BASE && phys - Z3FAST_DDR_BASE < (Z3FAST_DDR_SPAN_MB << 20));
+#else
         || (phys >= Z3FAST_DDR_BASE && phys - Z3FAST_DDR_BASE < (Z3FAST_SIZE_MB << 20));
+#endif
 }
 
 /* sections [s0, s1): runs of Fast RAM sections (MMU_FASTRAM, physically consecutive) become ranges */
@@ -202,6 +205,9 @@ static void a3d_fw_ranges(void)
     a3d_guest_reset();
     a3d_fw_scan(SEC_CPURAM_BASE, SEC_FAST_TOP);         /* the Z2 window, $200000 up            */
     a3d_fw_scan(0x100u, 0x800u);                        /* Z3 space, $10000000-$7FFFFFFF         */
+#ifdef EMU68_CPURAM_LOW
+    a3d_fw_scan(0x080u, 0x100u);
+#endif
     uint32_t g, n, p;
     uint8_t *h;
     if (zz9000_vram_span && zz9000_vram_span(&g, &n, &p, &h))

@@ -148,8 +148,7 @@ static inline void jit_unit_mark(struct M68KTranslationUnit *u)         { u->mt_
 static inline void jit_unit_unmark(struct M68KTranslationUnit *u)       { u->mt_M68kAddress = (uint16_t *)((uintptr_t)u->mt_M68kAddress & ~(uintptr_t)1u); }
 int  jit_soft_flush_active(void);
 void jit_flush_all_guest(void);
-/* M68k_Translator.c: verify a marked unit once (1 = kept and unmarked, 0 = stale and freed) */
-int  jit_soft_verify(struct M68KTranslationUnit *u);
+struct M68KTranslationUnit *jit_soft_verify(struct M68KTranslationUnit *u);
 
 #define CACR_DE 0x80000000
 #define CACR_IE 0x00008000

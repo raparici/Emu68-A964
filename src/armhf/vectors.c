@@ -13,6 +13,15 @@
 #include "M68k.h"
 #include "amiga_memmap.h"
 #include "guest_mmu.h"
+#include "cpuram_win.h"
+#ifdef EMU68_CPURAM_LOW
+extern uint32_t g_cpuram_z3_base, g_cpuram_low_ready;   /* src/de10nano/cpuram_boards.c */
+extern void cpuram_bmap_publish(void);
+extern uint32_t g_cpuram_low_pending;
+#ifdef DE10NANO
+extern void cpuram_low_board_touch(void);                /* src/de10nano/cpuram_low_board.c */
+#endif
+#endif
 
 uint32_t emu68_fastbank_call4(void *fn, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
 void     kprintf_fb(const char *fmt, ...);
@@ -102,8 +111,48 @@ extern struct ExpansionBoard *__boards_start;
 extern uint32_t g_bigmighd_doorbell_base;
 extern uint32_t g_bigmighd_rom_base;      /* the RO driver-ROM megabyte; 0 until map() runs */
 static uint32_t g_bigmighd_pending, g_bigmighd_pbuf, g_bigmighd_plen, g_bigmighd_pcmd;
+#ifdef EMU68_GUEST_MMU
+static volatile uint32_t *bmhd_block(uint32_t a);
+static int  bmhd_flush(uintptr_t maint, uint32_t len);
+static void bmhd_inval(uintptr_t maint, uint32_t len);
+#define BMHD_BLOCK(a)      bmhd_block(a)
+#define BMHD_FLUSH(m, l)   bmhd_flush((m), (l))
+#define BMHD_INVAL(m, l)   bmhd_inval((m), (l))
+#define BMHD_DONE()        gmmu_phys_unmap()
+#if defined(DE10NANO) && defined(EMU68_ZZ9000)
+#define BMHD_IDENTIFY_OUTOFLINE 1
+static void bmhd_identify(volatile uint32_t *c, volatile uint32_t *box);
+#ifdef EMU68_CPURAM_LOW
+#define BMHD_PAD_WORDS 27
+#else
+#define BMHD_PAD_WORDS 70
+#endif
+#define BMHD_PAD_S2(x) #x
+#define BMHD_PAD_S(x)  BMHD_PAD_S2(x)
+#endif
+#endif
+#ifndef EMU68_GUEST_MMU
+#define BMHD_BLOCK(a)      ((volatile uint32_t *)(a))
+#define BMHD_FLUSH(m, l)   (ARM_FLUSH_GUEST((m), (l)), 1)
+#define BMHD_INVAL(m, l)   ARM_DINVAL_GUEST((m), (l))
+#define BMHD_DONE()        do { } while (0)
+#endif
 #ifdef EMU68_SHARE_DOORBELL
 static uint32_t g_share_db_pending, g_share_db_buf, g_share_db_len, g_share_db_cmd;
+#ifdef EMU68_GUEST_MMU
+static volatile uint32_t *share_db_block(uint32_t a);
+static int  share_db_flush(uintptr_t maint, uint32_t len);
+static void share_db_inval(uintptr_t maint, uint32_t len);
+#define SHDB_BLOCK(a)      share_db_block(a)
+#define SHDB_FLUSH(m, l)   share_db_flush((m), (l))
+#define SHDB_INVAL(m, l)   share_db_inval((m), (l))
+#define SHDB_DONE()        gmmu_phys_unmap()
+#else
+#define SHDB_BLOCK(a)      ((volatile uint32_t *)(uintptr_t)(a))
+#define SHDB_FLUSH(m, l)   (ARM_FLUSH_GUEST((m), (l)), 1)
+#define SHDB_INVAL(m, l)   ARM_DINVAL_GUEST((m), (l))
+#define SHDB_DONE()        do { } while (0)
+#endif
 #endif
 #endif
 #ifdef EMU68_ZZ9000
@@ -341,10 +390,25 @@ void SYSDataAbortHandler(uint32_t *regs)
 #ifdef EMU68_BIGMIGHD
 #endif
 
-    if ((fs == 0x05 || fs == 0x07 || fs == 0x01) && dfar >= 0x01000000u && dfar < 0x28000000u)
+#ifdef EMU68_CPURAM_LOW
+    if (cpuram_low_touch(dfar, fs, g_cpuram_low_pending)) {
+#ifdef DE10NANO
+        (void)emu68_fastbank_call4((void *)cpuram_low_board_touch, 0, 0, 0, 0);
+#else
+        g_cpuram_low_pending = 0;
+#endif
+        regs[13] = pc_ret - 4;
+        return;
+    }
+    if ((fs == 0x05 || fs == 0x07 || fs == 0x01) && cpuram_wrap24(dfar, g_cpuram_low_ready))
         dfar &= 0x00FFFFFFu;
+#else
+    if ((fs == 0x05 || fs == 0x07 || fs == 0x01) && cpuram_wrap24(dfar, 0u))
+        dfar &= 0x00FFFFFFu;
+#endif
 
     int chipset   = is_chipset_region(dfar) && (fs == 0x05 || fs == 0x07 || fs == 0x01);
+    if (chipset && (dfsr & (1u << 11)) && amiga_rtg_guest_store_drop(dfar)) chipset = 0;
     int no_memory = (fs == 0x05 || fs == 0x07 || fs == 0x08 || fs == 0x01);
 #ifdef EMU68_CHIP_WINDOW
     if (dfar < 0x00200000u) {
@@ -353,7 +417,7 @@ void SYSDataAbortHandler(uint32_t *regs)
     }
 #endif
 
-    int rom_write = ((dfar >> 20) == SEC_ROM) &&
+    int rom_write = amiga_rom_store_addr(dfar) &&
                     (fs == 0x0D || fs == 0x0F) && (dfsr & (1u << 11));
 #ifdef EMU68_BIGMIGHD
     if (!rom_write && g_bigmighd_rom_base &&
@@ -361,6 +425,10 @@ void SYSDataAbortHandler(uint32_t *regs)
         (fs == 0x0D || fs == 0x0F) && (dfsr & (1u << 11))) {
         rom_write = 1;
     }
+#endif
+#ifdef EMU68_ROM_EXEMPT
+    if (!rom_write && (dfar >> 21) == (0x3F600000u >> 21) && (fs == 0x0D || fs == 0x0F) && (dfsr & (1u << 11)))
+        rom_write = 1;
 #endif
     const int z3ro = 0;
     if (!chipset && !no_memory && !rom_write && !z3ro) {
@@ -455,11 +523,17 @@ unhandled:
                     if (dfar == 0xe80044) {
                         board[board_idx]->map_base = (v & 0xffff) << 16;
                         (void)emu68_fastbank_call4((void *)board[board_idx]->map, (uint32_t)(uintptr_t)board[board_idx], 0, 0, 0);
+#ifdef EMU68_CPURAM_LOW
+                        (void)emu68_fastbank_call4((void *)cpuram_bmap_publish, 0, 0, 0, 0);
+#endif
                         board_idx++;
                     }
                 } else if (dfar == 0xe80048) {
                     board[board_idx]->map_base = (v & 0xff) << 16;
                     (void)emu68_fastbank_call4((void *)board[board_idx]->map, (uint32_t)(uintptr_t)board[board_idx], 0, 0, 0);
+#ifdef EMU68_CPURAM_LOW
+                    (void)emu68_fastbank_call4((void *)cpuram_bmap_publish, 0, 0, 0, 0);
+#endif
                     board_idx++;
                 }
                 if (dfar == 0xe8004c || dfar == 0xe8004e)
@@ -505,7 +579,7 @@ unhandled:
 
             if (!is_load) {
                 uint32_t cmd_addr = dabt_reg_get(regs, rt);
-                volatile uint32_t *c = (volatile uint32_t *)cmd_addr;
+                volatile uint32_t *c = BMHD_BLOCK(cmd_addr);
 
                 g_bigmighd_pending = 0;
 
@@ -521,10 +595,14 @@ unhandled:
                     int ok = 1;
 
                     if (command == 1u || command == 2u) {
+#ifdef EMU68_CPURAM_LOW
+                        if ((phys = cpuram_win_phys(buf, len, g_cpuram_z3_base, g_cpuram_low_ready)) != 0u) { }
+#else
                         if (buf >= 0x40000000u && (uint64_t)buf + len <= 0x50000000u)
                             phys = Z3FAST_DDR_BASE + (buf - 0x40000000u);
                         else if (buf >= 0x00200000u && (uint64_t)buf + len <= 0x00A00000u)
                             phys = FASTRAM_DDR_BASE + (buf - 0x00200000u);
+#endif
 #ifdef EMU68_ZZ9000
                         else if (zz9000_vram_dma(buf, len, &phys, &maint)) {
                         }
@@ -532,7 +610,7 @@ unhandled:
                         else { ok = 0; }
 
                         if (ok && (command == 1u || command == 2u))
-                            ARM_FLUSH_GUEST(maint, len);
+                            ok = BMHD_FLUSH(maint, len);
                     }
 
                     if (ok) {
@@ -557,14 +635,18 @@ unhandled:
                 if (g_bigmighd_pending)
 
                 if (g_bigmighd_pending && box[2] == box[1]) {
-                    volatile uint32_t *c = (volatile uint32_t *)g_bigmighd_pending;
+                    volatile uint32_t *c = BMHD_BLOCK(g_bigmighd_pending);
 
                     if (g_bigmighd_pcmd == 1u && g_bigmighd_plen)
-                        ARM_DINVAL_GUEST((uintptr_t)g_bigmighd_pbuf, g_bigmighd_plen);
+                        BMHD_INVAL((uintptr_t)g_bigmighd_pbuf, g_bigmighd_plen);
 
                     st   = box[8];
                     c[6] = box[9];                              /* hc_Actual        */
 
+#ifdef BMHD_IDENTIFY_OUTOFLINE
+                    if (g_bigmighd_pcmd == 0u)
+                        bmhd_identify(c, box);
+#else
                     if (g_bigmighd_pcmd == 0u) {                /* IDENTIFY geometry */
                         uint32_t n = 0;
                         for (int i = 0; i < 4; i++) {
@@ -586,6 +668,7 @@ unhandled:
                         }
 #endif
                     }
+#endif
 
                     c[2] = (c[2] & 0xFFFF0000u) | st;           /* hc_Status        */
                     g_bigmighd_pending = 0;
@@ -593,6 +676,7 @@ unhandled:
 
                 dabt_reg_set(regs, rt, st);
             }
+            BMHD_DONE();
         } else
 #endif
         if (dfar >= SHARE_M68K_BASE && dfar < SHARE_M68K_TOP
@@ -605,7 +689,7 @@ unhandled:
                 if (!is_load) {
                     /* SUBMIT: validate, translate, CLEAN the buffer, relay to Main. */
                     uint32_t cmd_addr = dabt_reg_get(regs, rt);
-                    volatile uint32_t *c = (volatile uint32_t *)cmd_addr;
+                    volatile uint32_t *c = SHDB_BLOCK(cmd_addr);
                     g_share_db_pending = 0;
                     if (cmd_addr >= 0x00200000u && !(cmd_addr & 3) &&
                         c[0] == SHARE_DB_MAGIC && (c[1] >> 16) == 1u) {
@@ -614,18 +698,22 @@ unhandled:
                         uint32_t len     = c[4];
                         uint32_t phys    = 0;
                         uintptr_t maint  = buf;
+#ifdef EMU68_CPURAM_LOW
+                        if ((phys = cpuram_win_phys(buf, len, g_cpuram_z3_base, g_cpuram_low_ready)) != 0u) { }
+#else
                         if (buf >= 0x40000000u && (uint64_t)buf + len <= 0x50000000u)
                             phys = Z3FAST_DDR_BASE + (buf - 0x40000000u);
                         else if (buf >= 0x00200000u && (uint64_t)buf + len <= 0x00A00000u)
                             phys = FASTRAM_DDR_BASE + (buf - 0x00200000u);
+#endif
 #ifdef EMU68_ZZ9000
                         else
                         {
                             (void)zz9000_vram_dma(buf, len, &phys, &maint);   /* phys stays 0 if not VRAM */
                         }
 #endif
-                        if (phys && (command == SHARE_DB_READ || command == SHARE_DB_WRITE)) {
-                            ARM_FLUSH_GUEST(maint, len);
+                        if (phys && (command == SHARE_DB_READ || command == SHARE_DB_WRITE) &&
+                            SHDB_FLUSH(maint, len)) {
                             mb[3] = command;  mb[4] = c[2];   /* command, fp_key   */
                             mb[5] = c[3];     mb[6] = len;    /* offset, length    */
                             mb[7] = phys;     mb[8] = 0xFFFFu; mb[9] = 0;  /* status, actual */
@@ -639,9 +727,9 @@ unhandled:
                 } else {
                     uint32_t st = 0xFFFFu;
                     if (g_share_db_pending && mb[2] == mb[1]) {
-                        volatile uint32_t *c = (volatile uint32_t *)g_share_db_pending;
+                        volatile uint32_t *c = SHDB_BLOCK(g_share_db_pending);
                         if (g_share_db_cmd == SHARE_DB_READ && g_share_db_len)
-                            ARM_DINVAL_GUEST((uintptr_t)g_share_db_buf, g_share_db_len);
+                            SHDB_INVAL((uintptr_t)g_share_db_buf, g_share_db_len);
                         st   = mb[8];
                         c[6] = mb[8];                        /* status  */
                         c[7] = mb[9];                        /* actual  */
@@ -650,6 +738,7 @@ unhandled:
                     dabt_reg_set(regs, rt, st);
                 }
                 asm volatile("dsb" ::: "memory");
+                SHDB_DONE();
             } else
 #endif
             if (is_load) {
@@ -726,6 +815,35 @@ unhandled:
         dabt_reg_set(regs, rn, dfar);
 }
 
+#ifdef BMHD_IDENTIFY_OUTOFLINE
+#ifdef EMU68_ROM_EXEMPT
+#if   defined(EMU68_CPURAM_LOW)
+#define W38_PAD_LESS -7
+#else
+#define W38_PAD_LESS -5   /* keeps the next functions in place */
+#endif
+#if   defined(EMU68_CPURAM_LOW)
+#define W3739_PAD_LESS 34
+#else
+#define W3739_PAD_LESS 16   /* keeps the next functions in place */
+#endif
+#if   defined(EMU68_CPURAM_LOW)
+#define MCG_PAD_LESS -12
+#else
+#define MCG_PAD_LESS 25     /* keeps the next functions in place */
+#endif
+__attribute__((naked, used, noinline)) void bmhd_text_pad(void)
+{
+    asm volatile(".rept " BMHD_PAD_S(BMHD_PAD_WORDS) " - " BMHD_PAD_S(W38_PAD_LESS) " - " BMHD_PAD_S(W3739_PAD_LESS) " - " BMHD_PAD_S(MCG_PAD_LESS) "\n\tudf #0\n\t.endr");
+}
+#else
+__attribute__((naked, used, noinline)) void bmhd_text_pad(void)
+{
+    asm volatile(".rept " BMHD_PAD_S(BMHD_PAD_WORDS) "\n\tudf #0\n\t.endr");
+}
+#endif
+#endif
+
 static void init_pmu_cycle_counter(void)
 {
     uint32_t v;
@@ -777,3 +895,86 @@ void init_vectors(void)
     kprintf_fb("[BOOT] ARMv7 exception vectors installed at %08x (boards @ %p)\n",
             (uint32_t)&__vectors_start, (void *)board);
 }
+
+#if defined(EMU68_BIGMIGHD) && defined(EMU68_GUEST_MMU)
+#ifdef DE10NANO
+#define BMHD_TEXT __attribute__((noinline, noclone, section(".palias_textend")))
+#define BMHD_DATA __attribute__((section(".palias_textend_data")))
+#else
+#define BMHD_TEXT __attribute__((noinline, noclone))
+#define BMHD_DATA
+#endif
+static uint32_t bmhd_sink[32] BMHD_DATA;
+static BMHD_TEXT volatile uint32_t *bmhd_block(uint32_t a)
+{
+    if (!g_gmmu_active) return (volatile uint32_t *)(uintptr_t)a;
+    volatile uint32_t *p = (a < 0x00200000u || (a & 3u)) ? 0 : gmmu_phys_map(a, 116u);
+    return p ? p : (volatile uint32_t *)bmhd_sink;
+}
+static BMHD_TEXT int bmhd_flush(uintptr_t maint, uint32_t len)
+{
+    if (g_gmmu_active && maint < GMMU_FW_FLOOR_VA) {
+        return gmmu_phys_maint((uint32_t)maint, len, 0);
+    }
+    ARM_FLUSH_GUEST(maint, len);
+    return 1;
+}
+#ifdef BMHD_IDENTIFY_OUTOFLINE
+static BMHD_TEXT void bmhd_identify(volatile uint32_t *c, volatile uint32_t *box)
+{
+    uint32_t n = 0;
+    for (int i = 0; i < 4; i++) {
+        c[8 + i]  = box[10 + i];            /* hc_UnitBlocks[]  */
+        c[12 + i] = box[14 + i];            /* hc_UnitFlags[]   */
+        if (box[10 + i]) n++;
+    }
+    c[7] = n;                               /* hc_UnitCount     */
+    for (int i = 0; i < 13; i++)            /* the CD tail (CD v2) */
+        c[16 + i] = box[18 + i];
+    {
+        uint32_t vlo = 0, vhi = 0;
+        if (zz9000_vram_window(&vlo, &vhi)) {
+            c[3] = vlo;
+            c[4] = vhi;
+            c[5] = HDF_VRAM_CAP;
+        }
+    }
+}
+#endif
+/* the completion's invalidate */
+static BMHD_TEXT void bmhd_inval(uintptr_t maint, uint32_t len)
+{
+    if (g_gmmu_active && maint < GMMU_FW_FLOOR_VA) gmmu_phys_maint((uint32_t)maint, len, 1);
+    else ARM_DINVAL_GUEST(maint, len);
+}
+#endif
+
+#if defined(EMU68_GUEST_MMU) && defined(EMU68_SHARE_DOORBELL)
+#ifdef DE10NANO
+#define SHDB_TEXT __attribute__((noinline, noclone, section(".palias_textend2")))
+#define SHDB_DATA __attribute__((section(".palias_textend2_data")))
+#else
+#define SHDB_TEXT __attribute__((noinline, noclone))
+#define SHDB_DATA
+#endif
+#define SHDB_LINK static
+static uint32_t shdb_sink[SHARE_DB_CMD_LEN / 4u] SHDB_DATA;
+SHDB_LINK SHDB_TEXT volatile uint32_t *share_db_block(uint32_t a)
+{
+    if (!g_gmmu_active) return (volatile uint32_t *)(uintptr_t)a;
+    volatile uint32_t *p = (a < 0x00200000u || (a & 3u)) ? 0 : gmmu_phys_map(a, SHARE_DB_CMD_LEN);
+    return p ? p : (volatile uint32_t *)shdb_sink;
+}
+SHDB_LINK SHDB_TEXT int share_db_flush(uintptr_t maint, uint32_t len)
+{
+    if (g_gmmu_active && maint < GMMU_FW_FLOOR_VA)
+        return gmmu_phys_maint((uint32_t)maint, len, 0);
+    ARM_FLUSH_GUEST(maint, len);
+    return 1;
+}
+SHDB_LINK SHDB_TEXT void share_db_inval(uintptr_t maint, uint32_t len)
+{
+    if (g_gmmu_active && maint < GMMU_FW_FLOOR_VA) gmmu_phys_maint((uint32_t)maint, len, 1);
+    else ARM_DINVAL_GUEST(maint, len);
+}
+#endif
