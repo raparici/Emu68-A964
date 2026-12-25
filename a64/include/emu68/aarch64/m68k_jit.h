@@ -160,8 +160,9 @@ void EMIT_ResetOffsetPC(struct TranslatorContext *ctx);
 void EMIT_LoadFromEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, uint8_t read_only, int32_t *imm_offset);
 void EMIT_StoreToEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, int sign_extend);
 void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...);
-bool EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_count_fixup, uint16_t *pc);
-bool EMIT_ChainedExit(struct TranslatorContext *ctx, uint32_t insn_count_fixup, uint16_t *target);
+uint32_t EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_count_fixup, uint16_t *pc);
+void M68K_RequestLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
+uint32_t M68K_GetLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
 void EMIT_JumpOnCondition(struct TranslatorContext *ctx, uint8_t m68k_condition, uint32_t distance, uint32_t *type);
 void EMIT_JumpOnFPUCondition(struct TranslatorContext *ctx, uint8_t fpu_condition, uint32_t distance, uint32_t *jump_type);
 

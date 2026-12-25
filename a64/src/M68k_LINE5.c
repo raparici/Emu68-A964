@@ -760,6 +760,91 @@ uint32_t EMIT_DBcc(struct TranslatorContext *ctx, uint16_t opcode)
 
         int32_t false_pc_addend = off;
 
+        uint16_t *loop_target = (void *)((uintptr_t)bra_rel_ptr + branch_offset);
+
+        if (M68K_GetLoopEntry(ctx, loop_target))
+        {
+            uint32_t *skip_1 = NULL;
+            uint32_t skip_1_type = 0;
+
+            /* PC of the instruction following DBcc, on every path but the loop */
+            EMIT(ctx, add_immed(REG_PC, REG_PC, true_pc_addend));
+
+            /* Condition true: the loop ends */
+            if (m68k_condition != M_CC_F)
+            {
+                EMIT_JumpOnCondition(ctx, m68k_condition, 0, &skip_1_type);
+                skip_1 = ctx->tc_CodePtr - 1;
+            }
+
+            uint8_t reg = RA_AllocARMRegister(ctx);
+
+            EMIT(ctx,
+                uxth(reg, counter_reg),
+                subs_immed(reg, reg, 1)
+            );
+
+            RA_SetDirtyM68kRegister(ctx, opcode & 7);
+
+            EMIT(ctx, bfi(counter_reg, reg, 0, 16));
+
+            RA_FreeARMRegister(ctx, reg);
+
+            /* Counter expired: the loop ends */
+            uint32_t *skip_2 = ctx->tc_CodePtr;
+            EMIT(ctx, b_cc(A64_CC_MI, 0));
+
+            /* The loop goes on: branch to the exit block, which is moved away. Code after the loop follows it */
+            uint32_t *loop_branch = ctx->tc_CodePtr;
+            EMIT(ctx, b_cc(A64_CC_AL, 0));
+
+            *skip_2 |= INSN_TO_LE(((loop_branch + 1 - skip_2) & 0x7ffff) << 5);
+            if (skip_1)
+            {
+                if (skip_1_type == FIXUP_TBZ)
+                    *skip_1 |= INSN_TO_LE(((loop_branch + 1 - skip_1) & 0x3fff) << 5);
+                else
+                    *skip_1 |= INSN_TO_LE(((loop_branch + 1 - skip_1) & 0x7ffff) << 5);
+            }
+
+            uint32_t *exit_code_start = ctx->tc_CodePtr;
+
+            off = false_pc_addend - true_pc_addend;
+            if (off > -4096 && off < 0)
+            {
+                EMIT(ctx, sub_immed(REG_PC, REG_PC, -off));
+            }
+            else if (off > 0 && off < 4096)
+            {
+                EMIT(ctx, add_immed(REG_PC, REG_PC, off));
+            }
+            else if (off != 0)
+            {
+                EMIT_LoadImmediate(ctx, 0, off);
+                EMIT(ctx, add_reg(REG_PC, REG_PC, 0, LSL, 0));
+            }
+
+            /* Insert local exit, it loops back to the entry */
+            uint32_t loop_fixup = EMIT_LocalExit(ctx, 1, loop_target);
+            uint32_t *exit_code_end = ctx->tc_CodePtr;
+
+            EMIT(ctx,
+                exit_code_end - loop_branch,
+                FIXUP_BCC,
+                exit_code_end - exit_code_start,
+                loop_fixup,
+                INSN_TO_LE(MARKER_EXIT_BLOCK)
+            );
+
+            RA_FreeARMRegister(ctx, counter_reg);
+
+            return 1;
+        }
+
+        /* Followed backwards, the loop target becomes a loop entry */
+        if (loop_target < ctx->tc_M68kCodePtr)
+            M68K_RequestLoopEntry(ctx, loop_target);
+
         /* If condition was not false check the condition and eventually break the loop */
         if (m68k_condition != M_CC_F)
         {
@@ -824,8 +909,8 @@ uint32_t EMIT_DBcc(struct TranslatorContext *ctx, uint16_t opcode)
 
         EMIT(ctx, add_immed(REG_PC, REG_PC, true_pc_addend));
 
-        /* Insert local exit: back to the start of the unit, or chained with the unit of the code following the loop */
-        bool inner_loop = EMIT_ChainedExit(ctx, 1, no_branch_pc);
+        /* Insert local exit */
+        uint32_t inner_loop = EMIT_LocalExit(ctx, 1, no_branch_pc);
         uint32_t *exit_code_end = ctx->tc_CodePtr;
 
         /* Insert fixup location - if branch_1 is not NULL, insert double exit, otherwise single one */

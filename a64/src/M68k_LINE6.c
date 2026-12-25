@@ -165,6 +165,11 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
 #endif
 #endif
 
+    if (take_branch && M68K_GetLoopEntry(ctx, (uint16_t *)branch_target))
+        take_branch = 0;
+    else if (take_branch && branch_target < (intptr_t)ctx->tc_M68kCodePtr)
+        M68K_RequestLoopEntry(ctx, (uint16_t *)branch_target);
+
     if (take_branch)
     {
         m68k_condition ^= 1;
@@ -273,8 +278,8 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
         }
     }
 
-    /* Insert local exit: back to the start of the unit, or chained with the unit of the other direction */
-    bool inner_loop = EMIT_ChainedExit(ctx, 1, other_pc);
+    /* Insert local exit */
+    uint32_t inner_loop = EMIT_LocalExit(ctx, 1, other_pc);
     uint32_t *exit_code_end = ctx->tc_CodePtr;
 
     /* Insert fixup location */
