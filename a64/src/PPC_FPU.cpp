@@ -423,6 +423,11 @@ int fresx(PPCTranslatorContext *tc, uint32_t opcode)
     return estimate(tc, opcode, false);
 }
 
+int frsqrtex(PPCTranslatorContext *tc, uint32_t opcode)
+{
+    return estimate(tc, opcode, true);
+}
+
 int fctiwx(PPCTranslatorContext *tc, uint32_t opcode)
 {
     return unary(tc, opcode, 0x001f0000, "fctiw", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {

@@ -1285,6 +1285,7 @@ static inline int EMIT_Group_63(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b10101: return Emit::faddx(tc, opcode);
         case 0b10110: return Emit::fsqrtx(tc, opcode);
         case 0b10111: return Emit::fselx(tc, opcode);
+        case 0b11010: return Emit::frsqrtex(tc, opcode);
         case 0b11001: return Emit::fmulx(tc, opcode);
         case 0b11100: return Emit::fmsubx(tc, opcode);
         case 0b11101: return Emit::fmadd(tc, opcode);
