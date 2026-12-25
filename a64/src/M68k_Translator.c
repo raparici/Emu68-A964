@@ -395,6 +395,26 @@ struct DisasmOut {
     uint32_t do_ArmCount;
 } disasm_items[512], *disasm_ptr;
 
+static int M68K_MayMoveOverlay(uint16_t *insn, uint32_t count)
+{
+    while (count--)
+    {
+        int len = M68K_GetINSNLength(insn);
+
+        for (int i = 1; i + 1 < len; i++)
+        {
+            uint32_t v = ((uint32_t)cache_read_16(ICACHE, (uintptr_t)&insn[i]) << 16) | cache_read_16(ICACHE, (uintptr_t)&insn[i + 1]);
+
+            if (v == 0x00bfe001 || v == 0x00bfe201)
+                return 1;
+        }
+
+        insn += len;
+    }
+
+    return 0;
+}
+
 static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_start, uint32_t *arm_end)
 {
     struct List exitList;
@@ -509,6 +529,9 @@ static inline uintptr_t M68K_Translate(uint16_t *M68kCodePtr, uint32_t *arm_star
         local_state[insn_count].mls_PCRel = _pc_rel;
 
         insn_consumed = EmitINSN(&ctx);
+
+        if (!break_loop && !soft_break && M68K_MayMoveOverlay(in_code, insn_consumed))
+            soft_break = TRUE;
 
         if (ctx.tc_M68kCodePtr < m68k_low)
             m68k_low = ctx.tc_M68kCodePtr;
