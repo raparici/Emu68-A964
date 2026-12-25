@@ -682,6 +682,8 @@ static inline uint32_t ftosidrz(uint8_t s_dst, uint8_t d_src) { return ftosidrz_
 
 #include <RegisterAllocator.h>
 
+uint8_t M68K_HostOnlyFlags(uint8_t host);      /* M68k_Translator.c: flags a following branch alone reads, in NZCV */
+
 static inline __attribute__((always_inline))
 void EMIT_GetFPUFlags(struct TranslatorContext *ctx, uint8_t fpsr)
 {
@@ -786,6 +788,9 @@ void EMIT_GetNZ00(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_NZ);
 
+    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
+    *not_done &= ~M68K_HostOnlyFlags(host_flags);
+
     if (*not_done == 0)
         return;
 
@@ -864,6 +869,9 @@ void EMIT_GetNZxx(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_NZ);
 
+    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
+    *not_done &= ~M68K_HostOnlyFlags(host_flags);
+
     if (*not_done == 0)
         return;
 
@@ -911,6 +919,9 @@ void EMIT_Get0Zxx(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_Z);
 
+    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
+    *not_done &= ~M68K_HostOnlyFlags(host_flags);
+
     if (*not_done == 0)
         return;
 
@@ -936,6 +947,9 @@ void EMIT_GetNZCV(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
     extern uint8_t host_flags;
 
     host_flags = *not_done & (SR_NZVC);
+
+    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
+    *not_done &= ~M68K_HostOnlyFlags(host_flags);
 
     if (*not_done == 0)
         return;
@@ -1004,6 +1018,9 @@ void EMIT_GetNZCVX(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
     extern uint8_t host_flags;
 
     host_flags = *not_done & (SR_NZVC);
+
+    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
+    *not_done &= ~M68K_HostOnlyFlags(host_flags);
 
     if (*not_done == 0)
         return;
@@ -1086,6 +1103,9 @@ void EMIT_GetNZnCV(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_NZV);
 
+    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
+    *not_done &= ~M68K_HostOnlyFlags(host_flags);
+
     if (*not_done == 0)
         return;
 
@@ -1156,6 +1176,9 @@ void EMIT_GetNZnCVX(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done
     extern uint8_t host_flags;
 
     host_flags = *not_done & (SR_NZV);
+
+    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
+    *not_done &= ~M68K_HostOnlyFlags(host_flags);
 
     if (*not_done == 0)
         return;

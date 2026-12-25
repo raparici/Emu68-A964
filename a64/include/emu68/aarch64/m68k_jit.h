@@ -166,6 +166,9 @@ uint32_t M68K_GetLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
 void M68K_RequestJoin(struct TranslatorContext *ctx, uint16_t *target, uint32_t *branch, uint32_t type);
 int M68K_JoinPending(struct TranslatorContext *ctx);
 void EMIT_SetOffsetPC(struct TranslatorContext *ctx, int32_t offset);
+uint8_t M68K_FlagsDeadAfterBranch(uint16_t *insn_stream, uint8_t mask);
+uint8_t M68K_HostOnlyFlags(uint8_t host);
+int EMIT_ConditionOnHostFlags(uint8_t m68k_condition);
 void EMIT_JumpOnCondition(struct TranslatorContext *ctx, uint8_t m68k_condition, uint32_t distance, uint32_t *type);
 void EMIT_JumpOnFPUCondition(struct TranslatorContext *ctx, uint8_t fpu_condition, uint32_t distance, uint32_t *jump_type);
 

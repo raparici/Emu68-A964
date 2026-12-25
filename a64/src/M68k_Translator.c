@@ -188,9 +188,103 @@ static uint32_t (*line_array[16])(struct TranslatorContext *ctx) = {
 
 extern struct M68KState *__m68k_state;
 
+static uint16_t prev_opcode;
+
+static inline int M68K_IsHostFlagsConsumer(uint16_t opcode)
+{
+    return ((opcode & 0xf000) == 0x6000 && ((opcode >> 8) & 0xf) >= 2) || (opcode & 0xf0f8) == 0x50c8;
+}
+
+/* A producer which leaves its host flags in NZCV untouched until the end of its translation */
+static inline int M68K_IsHostFlagsProducer(uint16_t opcode)
+{
+    switch (opcode >> 12)
+    {
+        case 0x0:   /* BTST/BCHG/BCLR/BSET, dynamic and static */
+            return (opcode & 0xf100) == 0x0100 || (opcode & 0xff00) == 0x0800;
+        case 0x4:   /* TST */
+            return (opcode & 0xff00) == 0x4a00 && ((opcode >> 6) & 3) != 3;
+        case 0x5:   /* ADDQ / SUBQ */
+            return ((opcode >> 6) & 3) != 3;
+        case 0xb:   /* CMP, CMPA */
+            return ((opcode >> 6) & 7) <= 3 || ((opcode >> 6) & 7) == 7;
+    }
+
+    return 0;
+}
+
+static inline int M68K_KeepHostFlags(uint16_t prev, uint16_t opcode)
+{
+    return M68K_IsHostFlagsConsumer(opcode) && M68K_IsHostFlagsProducer(prev);
+}
+
+static uint8_t host_only_candidates;
+static uint8_t host_only_cond;
+
+static uint8_t host_only_left;              /* flags the last producer did not write to the CC register */
+static uint16_t *host_only_next;            /* where its branch must be translated */
+static uint16_t *host_only_at;              /* the producer */
+static uint8_t host_only_lost;              /* a producer of this translation lost its flags */
+#define HOST_ONLY_VETO_MAX 4
+static uint16_t *host_only_veto[HOST_ONLY_VETO_MAX];
+static int host_only_veto_count;            /* -1: every producer of the unit */
+
+static void M68K_HostOnlyLost(void)
+{
+    if (host_only_left == 0)
+        return;
+
+    if (host_only_veto_count >= 0 && host_only_veto_count < HOST_ONLY_VETO_MAX)
+        host_only_veto[host_only_veto_count++] = host_only_at;
+    else
+        host_only_veto_count = -1;
+
+    host_only_lost = 1;
+    host_only_left = 0;
+}
+
+static int M68K_HostOnlyVetoed(uint16_t *producer)
+{
+    if (host_only_veto_count < 0)
+        return 1;
+
+    for (int i = 0; i < host_only_veto_count; i++)
+    {
+        if (host_only_veto[i] == producer)
+            return 1;
+    }
+
+    return 0;
+}
+
+static void M68K_PrepareHostOnlyFlags(struct TranslatorContext *ctx, uint16_t opcode);
+
+uint8_t M68K_HostOnlyFlags(uint8_t host)
+{
+    uint8_t need;
+
+    switch (host_only_cond)
+    {
+        case M_CC_EQ: case M_CC_NE: need = SR_Z; break;
+        case M_CC_MI: case M_CC_PL: need = SR_N; break;
+        case M_CC_VS: case M_CC_VC: need = SR_V; break;
+        case M_CC_GE: case M_CC_LT: need = SR_N | SR_V; break;
+        case M_CC_GT: case M_CC_LE: need = SR_N | SR_Z | SR_V; break;
+        default: return 0;
+    }
+
+    /* The branch can test NZCV only if every flag it needs is a host flag */
+    if ((need & host) != need)
+        return 0;
+
+    host_only_left |= host_only_candidates & need;
+    return host_only_candidates & need;
+}
+
 static inline uint32_t EmitINSN(struct TranslatorContext *ctx)
 {
     if (unlikely((uintptr_t)ctx->tc_M68kCodePtr & 1)) {
+        M68K_HostOnlyLost();
         EMIT_FlushPC(ctx);
         EMIT_Exception(ctx, VECTOR_ADDRESS_ERROR, 2, (uint32_t)(uintptr_t)(ctx->tc_M68kCodePtr));
         EMIT(ctx, INSN_TO_LE(0xffffffff));
@@ -199,7 +293,18 @@ static inline uint32_t EmitINSN(struct TranslatorContext *ctx)
         uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)ctx->tc_M68kCodePtr);
         uint8_t group = opcode >> 12;
 
-        host_flags = 0;
+        if (!M68K_KeepHostFlags(prev_opcode, opcode))
+            host_flags = 0;
+        /* The flags a producer kept in NZCV only: is this its branch, here, on NZCV? (see host_only_left) */
+        if (host_only_left)
+        {
+            if (ctx->tc_M68kCodePtr != host_only_next || !M68K_IsHostFlagsConsumer(opcode) ||
+                !EMIT_ConditionOnHostFlags((opcode >> 8) & 15))
+                M68K_HostOnlyLost();
+            host_only_left = 0;
+        }
+        prev_opcode = opcode;
+        M68K_PrepareHostOnlyFlags(ctx, opcode);
         if (globals.debug > 2)
         {
             EMIT(ctx,
@@ -562,6 +667,40 @@ static void M68K_PatchJoinBranch(uint32_t *to)
     *join_branch = I32(op);
 }
 
+/* Before a producer is translated: which of its flags may stay in NZCV only (see M68K_HostOnlyFlags) */
+static void M68K_PrepareHostOnlyFlags(struct TranslatorContext *ctx, uint16_t opcode)
+{
+    host_only_candidates = 0;
+    host_only_cond = M_CC_T;
+
+    if (!M68K_IsHostFlagsProducer(opcode))
+        return;
+
+    uint16_t *next = ctx->tc_M68kCodePtr + M68K_GetINSNLength(ctx->tc_M68kCodePtr);
+    uint16_t next_opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)next);
+
+    if (!M68K_IsHostFlagsConsumer(next_opcode))
+        return;
+
+    if (next == join_target || next == ctx->tc_OrigM68kCodePtr)
+        return;
+
+    uint32_t depth = (__m68k_state->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
+    if (depth == 0)
+        depth = JCCB_INSN_DEPTH_MASK + 1;
+    if (insn_count + 1 >= depth)
+        return;
+
+    /* A producer whose flags a first translation of this unit lost (see host_only_left) */
+    if (M68K_HostOnlyVetoed(ctx->tc_M68kCodePtr))
+        return;
+
+    host_only_cond = (next_opcode >> 8) & 15;
+    host_only_candidates = M68K_FlagsDeadAfterBranch(next, SR_NZV);
+    host_only_next = next;
+    host_only_at = ctx->tc_M68kCodePtr;
+}
+
 static int M68K_MayMoveOverlay(uint16_t *insn, uint32_t count)
 {
     while (count--)
@@ -631,7 +770,7 @@ struct DisasmOut {
     uint32_t do_ArmCount;
 } disasm_items[512], *disasm_ptr;
 
-static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
+static inline uintptr_t M68K_TranslatePass(struct TranslatorContext *ctx)
 {
     struct List exitList;
     m68k_entry_point = ctx->tc_M68kCodeStart;
@@ -677,6 +816,7 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
     loop_entry_count = 0;
     loop_entry_request = NULL;
     join_target = NULL;
+    prev_opcode = 0;
 
     if (debug) {
         uint32_t hash_calc = (hash >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
@@ -765,6 +905,13 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
 
         if (!break_loop && !soft_break && M68K_MayMoveOverlay(in_code, insn_consumed))
             soft_break = TRUE;
+
+        /* A fused group of instructions: its host flags are not known to be the first one's */
+        if (insn_consumed != 1)
+            prev_opcode = 0;
+
+        if (host_only_left && (insn_consumed != 1 || (I32(ctx->tc_CodePtr[-1]) & 0xffff0000) == 0xffff0000))
+            M68K_HostOnlyLost();
 
         if (ctx->tc_M68kCodePtr < m68k_low)
             m68k_low = ctx->tc_M68kCodePtr;
@@ -868,6 +1015,7 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
             tmpptr = ctx->tc_CodePtr;
 
             conditionals_count++;
+            prev_opcode = 0;        /* a local exit was inserted: the host flags are not the producer's any more */
 
             if (!local_branch_done)
             {
@@ -922,6 +1070,8 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
             if (soft_break) break;
         }
     }
+
+    M68K_HostOnlyLost();
 
     /* The unit ends at the target of a short forward branch: the join point is here */
     if (join_target != NULL)
@@ -1169,6 +1319,27 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
     }
 
     return (uintptr_t)ctx->tc_CodePtr - (uintptr_t)ctx->tc_CodeStart;
+}
+
+static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
+{
+    uintptr_t length;
+
+    host_only_veto_count = 0;
+
+    for (int pass = 0; ; pass++)
+    {
+        host_only_lost = 0;
+        host_only_left = 0;
+
+        length = M68K_TranslatePass(ctx);
+
+        if (!host_only_lost)
+            return length;
+
+        if (pass > 0)
+            host_only_veto_count = -1;
+    }
 }
 
 /*

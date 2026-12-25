@@ -281,7 +281,8 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
         uint32_t join_type = 0;
         intptr_t skip = branch_target - (intptr_t)ctx->tc_M68kCodePtr;
 
-        RA_GetCC(ctx);
+        if (!EMIT_ConditionOnHostFlags(m68k_condition))
+            RA_GetCC(ctx);
 
         RA_StoreDirtyFPURegs(ctx);
         RA_StoreDirtyM68kRegs(ctx);
@@ -307,7 +308,8 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
     }
 
     /* Force getting CC in place */
-    RA_GetCC(ctx);
+    if (!EMIT_ConditionOnHostFlags(m68k_condition))
+        RA_GetCC(ctx);
 
     /* Prepare fake jump on condition, assume def branch is taken */
     uint32_t fixup_type = 0;
