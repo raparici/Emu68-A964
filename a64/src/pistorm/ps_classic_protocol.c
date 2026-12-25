@@ -1229,8 +1229,10 @@ void putByte(void *io_base, char chr);
 static void __putc(void *data, char c)
 {
     (void)data;
-    putByte(data, c);
-    put_char(c);
+    if (c != 0) {
+        putByte(data, c);
+        put_char(c);
+    }
 }
 
 static uint32_t _seed;
@@ -1402,9 +1404,8 @@ void ps_buptest(unsigned int test_size, unsigned int maxiter)
 
     _seed = tmp;
 
-    kprintf_pc(__putc, NULL, "BUPTest with size %dK requested through commandline\n", test_size);
+    kprintf_pc(__putc, NULL, "BUPTest with size %dK requested through commandline\n", test_size / 1024);
 
-    test_size *= 1024;
     uint32_t frac = test_size / 16;
 
     uint8_t *garbage = tlsf_malloc(tlsf, test_size);

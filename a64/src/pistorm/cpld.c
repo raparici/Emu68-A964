@@ -1,6 +1,6 @@
 /*
  * © Copyright 2026 Claude Schwarz
- * SPDX-License-Identifier: MPL
+ * SPDX-License-Identifier: MPL-2.0
  *
  * This file is a host adapter for the Lib(X)SVF library.
  * The Lib(X)SVF library itself is distributed under a different license.
@@ -73,7 +73,9 @@ static inline uint32_t le32(uint32_t x)
 static void putcCallback(void* data, char c)
 {
     (void)data;
-    put_char(c);
+    if (c != 0) {
+        put_char(c);
+    }
 }
 
 /**

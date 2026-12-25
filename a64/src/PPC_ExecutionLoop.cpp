@@ -36,7 +36,7 @@ LRUCache __used__ cache __attribute__((aligned(64)));
 
 __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
 __attribute__((aligned(4096))) 
-#include "ppc_rom.h"
+#include "boards/ppc_rom.h"
 
 Emu68::List<PPCTranslationUnit> ICache[EMU68_HASHSIZE] __attribute__((aligned(256)));
 Emu68::List<TranslationUnitLRU> LRU;
@@ -263,6 +263,15 @@ void PPCMainLoop()
             if (vector == 0x500) ctx->INT.EXT = 0;
 
             if (vector) {
+                /*
+                    An interrupt may lead to a task switch in the PPC kernel. Drop any
+                    open lwarx reservation, otherwise a stwcx. of the next task can
+                    succeed against the interrupted task's reservation. The PowerPC
+                    architecture allows a reservation to be lost at any time; an
+                    interrupted lwarx/stwcx. loop simply retries.
+                */
+                __asm__ volatile("clrex" ::: "memory");
+
                 /* 
                     When entering interrupt or exception:
                     - remember PC and MSR in SRR0 and SRR1
@@ -369,6 +378,9 @@ spinlock_t PPCStart;
 
 extern "C" void InitPPC()
 {
+    /* Init spinlock as busy */
+    PPCStart.lock = 1;
+
     kprintf("[PPC] InitPPC()\n");
 
     kprintf("[PPC] Setting up LRU\n");
@@ -397,9 +409,6 @@ uint32_t ppc_boot_addr;
 extern "C" void StartupPPC()
 {
     static struct Emu68::PPC::PPCState ppc;
-
-    /* Init spinlock as busy */
-    PPCStart.lock = 1;
 
     /* Init PPCState */
     bzero(&ppc, sizeof(ppc));
