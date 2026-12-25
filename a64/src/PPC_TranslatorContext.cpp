@@ -44,8 +44,8 @@ void PPCTranslatorContext::emitException(uint16_t type)
         str_offset(ctx, tmp, __builtin_offsetof(PPCState, SRR1)),
         str_offset(ctx, REG_PC, __builtin_offsetof(PPCState, SRR0)),
         
-        /* Set supervisor mode in MSR */
-        bic_immed(tmp, tmp, 1, 18),
+        /* Set supervisor mode in MSR, clear EE to disable interrupts */
+        bic_immed(tmp, tmp, 2, 18),
         str_offset(ctx, tmp, __builtin_offsetof(PPCState, MSR)),
 
         /* Load new program counter */
