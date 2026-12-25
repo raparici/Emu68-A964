@@ -394,6 +394,143 @@ int stmw(PPCTranslatorContext *tc, uint32_t opcode)
     return loadStoreMultiple(tc, opcode, true);
 }
 
+
+static void loadStringWord(PPCTranslatorContext *tc, uint8_t reg, uint8_t ea, uint16_t offset, int k, uint8_t tmp)
+{
+    switch (k) {
+        case 4:
+            tc->emit(ldr_offset(ea, reg, offset));
+            break;
+        case 3:
+            tc->emit({
+                ldrh_offset(ea, reg, offset),
+                ldrb_offset(ea, tmp, offset + 2),
+                lsl(reg, reg, 16),
+                orr_reg(reg, reg, tmp, LSL, 8)
+            });
+            break;
+        case 2:
+            tc->emit({
+                ldrh_offset(ea, reg, offset),
+                lsl(reg, reg, 16)
+            });
+            break;
+        case 1:
+            tc->emit({
+                ldrb_offset(ea, reg, offset),
+                lsl(reg, reg, 24)
+            });
+            break;
+    }
+}
+
+int lswi(PPCTranslatorContext *tc, uint32_t opcode)
+{
+    /* Sanity check */
+    if (opcode & 1) return -1;
+
+    uint8_t rd = (opcode >> 21) & 31;
+    uint8_t ra = (opcode >> 16) & 31;
+    uint8_t nb = (opcode >> 11) & 31;
+    int n = nb ? nb : 32;
+
+    GPR ea = GPR::allocate();
+    GPR tmp = GPR::allocate();
+
+    if (ra == 0) {
+        tc->emit(mov_immed_u16(ea, 0, 0));
+    } else {
+        GPR base = tc->mapGPRForRead(ra);
+        tc->emit(mov_reg(ea, base));
+    }
+
+    for (int offset = 0, r = rd; offset < n; offset += 4, r = (r + 1) & 31) {
+        GPR reg = tc->mapGPRForWrite(r);
+        loadStringWord(tc, reg, ea, offset, n - offset < 4 ? n - offset : 4, tmp);
+    }
+
+    tc->advancePC(4);
+
+    return 1;
+}
+
+int lswx(PPCTranslatorContext *tc, uint32_t opcode)
+{
+    /* Sanity check */
+    if (opcode & 1) return -1;
+
+    uint8_t rd = (opcode >> 21) & 31;
+    uint8_t ra = (opcode >> 16) & 31;
+    uint8_t rb = (opcode >> 11) & 31;
+
+    GPR ea = GPR::allocate();
+    GPR count = GPR::allocate();
+    GPR partial = GPR::allocate();
+    GPR index = GPR::allocate();
+
+    {
+        GPR reg_xer = tc->mapGPRForRead(XERn);
+        GPR reg_rb = tc->mapGPRForRead(rb);
+
+        if (ra == 0) {
+            tc->emit(mov_reg(ea, reg_rb));
+        } else {
+            GPR reg_ra = tc->mapGPRForRead(ra);
+            tc->emit(add_reg(ea, reg_ra, reg_rb, LSL, 0));
+        }
+
+        tc->emit(ubfx(count, reg_xer, 0, 7));
+    }
+
+    for (int i = 0; i < 32; i++) {
+        GPR reg = tc->mapGPRForReadAndWrite((rd + i) & 31);
+        tc->emit({
+            cmp_immed(count, 4 * i + 3),
+            b_cc(A64_CC_LS, 2),
+            ldr_offset(ea, reg, 4 * i)
+        });
+    }
+
+    {
+        GPR rest = GPR::allocate();
+        GPR addr = GPR::allocate();
+        GPR byte = GPR::allocate();
+
+        tc->emit({
+            ubfx(rest, count, 0, 2),
+            cbz(rest, 13),
+            ubfx(addr, count, 2, 5),
+            add_reg(addr, ea, addr, LSL, 2),
+            ldrb_offset(addr, partial, 0),
+            lsl(partial, partial, 24),
+            cmp_immed(rest, 2),
+            b_cc(A64_CC_CC, 7),
+            ldrb_offset(addr, byte, 1),
+            orr_reg(partial, partial, byte, LSL, 16),
+            cmp_immed(rest, 3),
+            b_cc(A64_CC_CC, 3),
+            ldrb_offset(addr, byte, 2),
+            orr_reg(partial, partial, byte, LSL, 8),
+            ubfx(index, count, 2, 5),               // the register of the partial word, 32 (none) when count % 4 = 0
+            cmp_immed(rest, 0),
+            mov_immed_u16(byte, 32, 0),
+            csel(index, byte, index, A64_CC_EQ)
+        });
+    }
+
+    for (int i = 0; i < 32; i++) {
+        GPR reg = tc->mapGPRForReadAndWrite((rd + i) & 31);
+        tc->emit({
+            cmp_immed(index, i),
+            csel(reg, partial, reg, A64_CC_EQ)
+        });
+    }
+
+    tc->advancePC(4);
+
+    return 1;
+}
+
 int stw(PPCTranslatorContext *tc, uint32_t opcode)
 {
     uint8_t rs = (opcode >> 21) & 31;
