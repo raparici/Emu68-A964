@@ -16,6 +16,13 @@
 #include "mmu.h"
 #include "bigmig_de25.h"
 #include "../../src/de10nano/agent3d/a3d_agent.h"
+#if BM25_PPC3D
+#include "de25_ppc3d.h"
+#include "de25_p3dlock.h"
+#include "de25_ppc.h"
+#define BM25_P3DA_ENGINE_SIDE 1
+#include "de25_p3dring.h"                   /*   this file); its ring is de25_ppc.c's */
+#endif
 
 #define DEV_VA          0xffffffa000000000ULL
 
@@ -265,6 +272,10 @@ uint64_t bm25_a3d_oncall_body(uint32_t id, uint32_t d0, uint32_t d1, uint32_t a0
     if (id == A3D_STATS) {
         extern void bm25_cpu3_stack_check(void);
         bm25_cpu3_stack_check();
+#if BM25_PPC3D
+        extern void bm25_a3d_vstack_check(void);
+        bm25_a3d_vstack_check();
+#endif
     }
     return ((uint64_t)regs[1] << 32) | regs[0];
 }
@@ -276,6 +287,11 @@ uint64_t bm25_a3d_oncall_c(uint32_t id, uint32_t d0, uint32_t d1, uint32_t a0, u
     extern uint64_t bm25_cpu3_oncall_async(uint32_t id, uint32_t d0, uint32_t d1, uint32_t a0, uint32_t a1);
     extern int bm25_cpu3_drain(void);
     g_bm25_a3d_busy = 1;
+#if BM25_PPC3D
+    const uint32_t p3d_lock = bm25_p3d_lock();
+    if (p3d_lock)
+        __atomic_store_n(&g_bm25_p3da.gen, g_bm25_p3da.gen + 1u, __ATOMIC_RELEASE);
+#endif
     bm25_cpu3_drain();
     uint64_t r;
     if (g_bm25_cpu3_up && bm25_a3d_async_on && id == A3D_MGLC_SUBMIT && (d0 >> 24) == 0u)
@@ -287,11 +303,32 @@ uint64_t bm25_a3d_oncall_c(uint32_t id, uint32_t d0, uint32_t d1, uint32_t a0, u
     else {
         r = bm25_a3d_oncall_body(id, d0, d1, a0, a1);
     }
+#if BM25_PPC3D
+    bm25_p3d_unlock(p3d_lock);
+#endif
     g_bm25_a3d_busy = 0;
     return r;
 }
 
 uint64_t g_bm25_a3d_vstack[8192] __attribute__((aligned(16)));
+#if BM25_PPC3D
+#define A3D_VSTACK_CANARY 0xA3D5C0DEDEADC0DEull
+static void bm25_a3d_vstack_arm(void)
+{
+    for (uint32_t i = 0; i < 16u; i++)
+        g_bm25_a3d_vstack[i] = A3D_VSTACK_CANARY;
+}
+
+void bm25_a3d_vstack_check(void)
+{
+    uint32_t hit = 0;
+    for (uint32_t i = 0; i < 16u; i++)
+        hit |= g_bm25_a3d_vstack[i] != A3D_VSTACK_CANARY;
+    if (hit)
+        kprintf("[DE25] the 3D engine's vcall stack OVERFLOWED (its 64 KB foot at %p is written over): the BSS below it "
+                "is suspect\n", (void *)g_bm25_a3d_vstack);
+}
+#endif
 __asm__(
     "    .text\n"
     "    .balign 4\n"
@@ -356,6 +393,12 @@ void bm25_a3d_guest_reset(void)
     if (!g_bm25_a3d_up)
         return;
     extern uint64_t bm25_a3d_rcall(uint32_t (*fn)(uint32_t, uint32_t, uint32_t), uint32_t a, uint32_t b, uint32_t c);
+#if BM25_PPC3D
+    g_bm25_p3da.reset = 1;
+    P3D_HOLD();
+    g_bm25_p3dast.dropped += bm25_p3da_discard(&g_bm25_p3da);
+    g_bm25_p3da.reset = 0;
+#endif
     g_bm25_a3d_busy = 1;
     (void)bm25_a3d_rcall(bm25_a3d_reset_c, 0, 0, 0);
     bm25_a3d_prot_reset();
@@ -450,6 +493,9 @@ void bm25_a3d_init(void)
     extern int bm25_bootarg(const char *token);
     uint32_t pa, size;
 
+#if BM25_PPC3D
+    bm25_a3d_vstack_arm();
+#endif
     if (bm25_bootarg("bm25_noa3d")) {
         kprintf("[DE25] 3D engine: left down (bm25_noa3d)\n");
         return;
@@ -488,7 +534,14 @@ void bm25_a3d_init(void)
         return;
     }
     a3d_guest_reset();
+#if BM25_PPC3D
+    extern int bm25_ppc_mode(void);
+    const int ppc_lazy = bm25_ppc_mode() && !bm25_bootarg("bm25_a3d_exact");
+    a3d_wait_mode = bm25_p3d_wait_exact(bm25_ppc_mode(), bm25_bootarg("bm25_a3d_exact")) ? A3D_WAIT_EXACT
+                                                                                         : A3D_WAIT_AUTO;
+#else
     a3d_wait_mode = bm25_bootarg("bm25_a3d_exact") ? A3D_WAIT_EXACT : A3D_WAIT_AUTO;
+#endif
     bm25_a3d_async_on = !bm25_bootarg("bm25_a3d_sync");
     a3d_pipe_on = !bm25_bootarg("bm25_a3d_nopipe");
     a3d_pipe_direct = bm25_bootarg("bm25_a3d_nopipe16") ? 0u
@@ -507,7 +560,11 @@ void bm25_a3d_init(void)
             (uint32_t)A3D_AGENT_VERSION, be == A3D_BE_FABRIC ? "FABRIC" : (be == A3D_BE_SOFT ? "SOFT" : "NULL"),
             (a3d_cnt.backend & 0x100u) ? " (FABRIC asked: no GPU answered at 0x42000000)" : "",
             (uint32_t)(A3D_HEAP_BYTES >> 20), pa, (void *)a3d_va,
-            a3d_wait_mode == A3D_WAIT_AUTO ? "AUTO (lazy, page protection)" : "EXACT (bm25_a3d_exact)",
+#if BM25_PPC3D
+            ppc_lazy ? "AUTO (lazy, page protection; PPC mode: cpu3 serves the PPC's faults)" :
+#endif
+            a3d_wait_mode == A3D_WAIT_AUTO ? "AUTO (lazy, page protection)" :
+            "EXACT (bm25_a3d_exact)",
             a3d_pipe_on ? "ON" : "off",
             !a3d_pipe_on || !a3d_pipe_direct ? "in place (the guard)"
                 : (a3d_pipe_direct == 1u ? "pipelined when GPU-bound" : "pipelined always"),
@@ -519,3 +576,86 @@ void bm25_a3d_init(void)
     }
     bm25_a3d_publish();
 }
+
+#if BM25_PPC3D
+#include "de25_ppc3d_disp.h"
+int bm25_p3d_ctx_owned(uint32_t gctx, uint32_t gpriv, uint32_t handle)
+{
+    const uint32_t slot = (handle & 0xFFu) - 1u;
+    if (!handle || slot >= A3D_MAX_CTX)
+        return 0;
+    const a3d_ctx *c = &a3d_ctxs[slot];
+    return bm25_p3d_owner_match(c->used, c->gen, c->gctx, c->gpriv, gctx, gpriv, handle);
+}
+
+static volatile uint8_t *p3da_at(void *u, uint32_t g)
+{
+    (void)u;
+    return (volatile uint8_t *)(uintptr_t)g;    /* the guest's Fast RAM, 1:1 on both cores (the engine's ranges too) */
+}
+
+static int32_t p3da_run(void *u, const struct bm25_p3da_ent *e, int *lost)
+{
+    (void)u;
+    return bm25_p3da_eng_draw(e, bm25_a3d_oncall_body, lost);
+}
+
+static uint64_t p3da_now(void *u)
+{
+    (void)u;
+    uint64_t t;
+    __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(t));
+    return t;
+}
+
+static uint32_t p3da_drain(uint32_t max, uint32_t site, uint32_t budget_us)
+{
+    struct bm25_p3da_ring *r = &g_bm25_p3da;
+    struct bm25_p3da_st *s = &g_bm25_p3dast;
+    if (!bm25_p3da_pending(r) || r->reset)
+        return 0;
+    a3d_grange saved[A3D_GR_MAX];
+    uint32_t n = 0;
+    if (!bm25_p3da_eng_open(r, saved, &n)) {
+        const uint32_t k = bm25_p3da_discard(r);
+        s->dropped += k;
+        if (!r->off) {
+            r->off = 1;
+            kprintf("[PPC3D] async: the shadow range %08x+%x cannot join the engine's guest ranges (%u there): %u "
+                    "deferred DrawArrays DROPPED, the lever OFF for the rest of this launch\n", BM25_P3DA_KEY,
+                    BM25_P3DA_BYTES, n, k);
+        }
+        return 0;
+    }
+    uint64_t f;
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+    const struct bm25_p3da_ops o = { p3da_at, p3da_run, p3da_now, 0 };
+    struct bm25_p3da_res res = { 0 };
+    const uint32_t k = bm25_p3da_drain(r, max, budget_us ? f / 1000000u * budget_us : 0u, &o, &res);
+    bm25_p3da_eng_close(saved, n);
+    s->run[site < BM25_P3DA_NS ? site : BM25_P3DA_S2_SITE] += k;
+    s->derr += res.failed;
+    s->lost += res.lost;
+    s->stale += res.stale;
+    if ((res.failed || res.lost || res.stale) && !r->off) {
+        r->off = 1;
+        kprintf("[PPC3D] async: a deferred DrawArray %s (context %08x, d0 %d; %u failed, %u lost, %u stale in this "
+                "drain) -- the PPC was answered W3D_SUCCESS: the lever is OFF for the rest of this launch\n",
+                res.failed ? "FAILED" : res.lost ? "found its context gone" : "raced a 68k ONCALL (stale generation)",
+                res.err_ctx, (int)res.err, res.failed, res.lost, res.stale);
+    }
+    return k;
+}
+
+uint32_t bm25_p3da_drain2_c(uint32_t max, uint32_t site, uint32_t budget_us)
+{
+    return p3da_drain(max, site, budget_us);
+}
+
+uint64_t bm25_p3da_drain3_c(uint32_t max, uint32_t site, uint32_t budget_us, uint32_t unused1, uint32_t unused2)
+{
+    (void)unused1;
+    (void)unused2;
+    return p3da_drain(max, site, budget_us);
+}
+#endif

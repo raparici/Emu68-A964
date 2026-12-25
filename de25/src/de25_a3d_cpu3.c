@@ -75,7 +75,9 @@ static struct
 volatile uint32_t g_bm25_a3d_async;
 extern volatile uint32_t g_bm25_a3d_busy;   /* de25_a3d.c: the engine runs */
 
-uint32_t g_bm25_cpu3_up;            /* 1: the engine's entries go to cpu3 (de25_a3d.c, de25_seam.c's lock) */
+uint32_t g_bm25_cpu3_up;
+uint32_t g_bm25_seam_shared;
+void bm25_seam_share(int on);
 
 static int64_t psci(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
 {
@@ -112,6 +114,14 @@ int bm25_on_cpu3(void)
     return (m & 0xFFFFu) == g_cpu3_mpidr;
 }
 
+#if BM25_PPC3D
+void bm25_cpu3_qemu_core(void)
+{
+    if (bm25_bootarg("bm25_cpu3_qemu"))
+        g_cpu3_mpidr = 0x3u;
+}
+#endif
+
 static void clean_poc(uintptr_t lo, uintptr_t hi)
 {
     for (uintptr_t a = lo & ~(uintptr_t)63; a < hi; a += 64)
@@ -128,10 +138,20 @@ static void __attribute__((noreturn)) cpu3_off(void)
         __asm__ volatile("wfe");
 }
 
+#if BM25_PPC3D
+#include "de25_ppc.h"
+#include "de25_p3dlock.h"
+void __attribute__((noreturn)) bm25_ppc_off(void);      /* de25_ppc_poll.c: PSCI CPU_OFF from cpu3, the PPC's way out */
+#endif
+
 void bm25_cpu3_poll_stop(void)
 {
     if (g_cpu3.stop && bm25_on_cpu3())
         cpu3_off();
+#if BM25_PPC3D
+    if (g_bm25_ppc.stop && bm25_on_cpu3())
+        bm25_ppc_off();
+#endif
 }
 
 void __attribute__((noreturn)) bm25_cpu3_dead_c(uint64_t esr, uint64_t far, uint64_t elr)
@@ -193,6 +213,10 @@ void a3d_plat_mglc_release(uint64_t res)
 {
     if (!bm25_on_cpu3() || g_cpu3.cur != g_cpu3.async_req)
         return;
+#if BM25_PPC3D
+    if (!g_bm25_cpu3_up)
+        return;
+#endif
     g_cpu3.rel_result = res;
     __atomic_store_n(&g_cpu3.rel, g_cpu3.cur, __ATOMIC_RELEASE);
     __asm__ volatile("dsb ish; sev" ::: "memory");
@@ -306,8 +330,15 @@ uint64_t bm25_a3d_rcall(uint32_t (*fn)(uint32_t, uint32_t, uint32_t), uint32_t a
 {
     if (bm25_on_cpu3())
         return fn(a, b, c);
+#if BM25_PPC3D
+    if (!g_bm25_cpu3_up) {
+        P3D_HOLD();
+        return bm25_a3d_vcall(fn, a, b, c);
+    }
+#else
     if (!g_bm25_cpu3_up)
         return bm25_a3d_vcall(fn, a, b, c);
+#endif
     bm25_cpu3_drain();
     g_cpu3.kind = K_CALL;
     g_cpu3.fn = fn;
@@ -325,8 +356,35 @@ static uint32_t cpu3_selftest(uint32_t a, uint32_t b, uint32_t c)
     return (uint32_t)((m & 0xFFFFu) << 16) | ((a + b) & 0xFFFFu);
 }
 
+#ifndef BM25_PPC
+#define BM25_PPC 0
+#endif
 void bm25_cpu3_start(void)
 {
+#if BM25_PPC
+    {
+        extern int bm25_ppc_mode(void);
+        if (bm25_ppc_mode()) {
+#if BM25_PPC3D
+            bm25_cpu3_qemu_core();
+            for (uint32_t i = 0; i < 16u; i++)
+                g_cpu3_stack[i] = CPU3_CANARY;
+            kprintf("[DE25] 3D engine: on cpu2 with the M68K -- cpu3 runs the PPC (cpu3-ppc); cpu3 = MPIDR 0x%x\n",
+                    g_cpu3_mpidr);
+#else
+            kprintf("[DE25] 3D engine: on cpu2 with the M68K -- cpu3 runs the PPC (cpu3-ppc)\n");
+#endif
+            return;
+        }
+    }
+#endif
+    {
+        extern uint32_t bm25_seam_a3d_cpu2(void);
+        if (bm25_seam_a3d_cpu2()) {
+            kprintf("[DE25] 3D engine: on cpu2 with the M68K (seam mode: a3d-cpu 2) -- cpu3 not started, no seam lock\n");
+            return;
+        }
+    }
     if (bm25_bootarg("bm25_a3d_cpu2")) {
         kprintf("[DE25] 3D engine: on cpu2 with the M68K (bm25_a3d_cpu2) -- cpu3 not started\n");
         return;
@@ -382,6 +440,7 @@ void bm25_cpu3_start(void)
         return;
     }
     const uint32_t ready_us = (uint32_t)((cnt() - t0) * 1000000u / cntfrq());
+    bm25_seam_share(1);
     g_bm25_cpu3_up = 1;
     __asm__ volatile("dsb ish" ::: "memory");
     /* 1000 calls there and back before any guest's: each must come back from cpu3 with its own sum */
@@ -397,6 +456,7 @@ void bm25_cpu3_start(void)
         kprintf("[DE25] 3D engine: cpu3's self-test FAILED (%u of 1000 calls wrong, the last answer %08x) -- the engine "
                 "stays on cpu2; cpu3 is asked to stop\n", bad, r);
         g_bm25_cpu3_up = 0;
+        bm25_seam_share(0);
         g_cpu3.stop = 1;
         __asm__ volatile("dsb ish; sev" ::: "memory");
         return;
@@ -423,6 +483,8 @@ void bm25_cpu3_stop(void)
     if (aff != 1)
         kprintf("[DE25] cpu3 did not stop within 500 ms (AFFINITY_INFO %d, state %u): it stays ON -- Main cannot give "
                 "it back; the next launch keeps the engine on cpu2\n", (int)aff, g_cpu3.state);
+    else
+        bm25_seam_share(0);
     g_bm25_a3d_async = 0;           /* (stage B: a replay in flight goes with the instance) */
 }
 
@@ -431,9 +493,68 @@ void bm25_cpu3_stack_check(void)
     uint32_t hit = 0;
     for (uint32_t i = 0; i < 16u; i++)
         hit |= g_cpu3_stack[i] != CPU3_CANARY;
+#if BM25_PPC3D
+    extern int bm25_ppc_mode(void);
+    if (hit && (g_bm25_cpu3_up || bm25_ppc_mode()))
+#else
     if (hit && g_bm25_cpu3_up)
+#endif
         kprintf("[DE25] cpu3's stack OVERFLOWED (its 512 KB foot is written over): the mailbox below it is suspect\n");
 }
+
+#if BM25_PPC3D
+uint64_t bm25_p3d_ecall(uint64_t (*fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t), uint32_t id, uint32_t d0,
+                        uint32_t d1, uint32_t a0, uint32_t a1, uintptr_t stack_top);
+__asm__(
+    "    .text\n"
+    "    .balign 4\n"
+    "    .globl bm25_p3d_ecall\n"
+    "    .type bm25_p3d_ecall, %function\n"
+    "bm25_p3d_ecall:\n"
+    "    stp x29, x30, [sp, #-32]!\n"
+    "    mov x29, sp\n"
+    "    str x19, [sp, #16]\n"
+    "    mov x19, sp\n"                          /* the caller's stack, in a register the engine preserves */
+    "    mov sp, x6\n"
+    "    mrs x10, fpcr\n"
+    "    mrs x11, fpsr\n"
+    "    stp x10, x11, [sp, #-16]!\n"
+    "    msr fpcr, xzr\n"
+    "    mov x9, x0\n"
+    "    mov w0, w1\n"
+    "    mov w1, w2\n"
+    "    mov w2, w3\n"
+    "    mov w3, w4\n"
+    "    mov w4, w5\n"
+    "    blr x9\n"
+    "    ldp x10, x11, [sp], #16\n"
+    "    msr fpcr, x10\n"
+    "    msr fpsr, x11\n"
+    "    mov sp, x19\n"
+    "    ldr x19, [sp, #16]\n"
+    "    ldp x29, x30, [sp], #32\n"
+    "    ret\n"
+    "    .size bm25_p3d_ecall, . - bm25_p3d_ecall\n"
+);
+
+/* the engine stack's top (16-aligned: the array is) */
+static inline uintptr_t p3d_estack_top(void)
+{
+    return (uintptr_t)&g_cpu3_stack[sizeof(g_cpu3_stack) / sizeof(g_cpu3_stack[0])];
+}
+
+uint64_t bm25_p3d_engine_call(uint32_t id, uint32_t d0, uint32_t d1, uint32_t a0, uint32_t a1)
+{
+    return bm25_p3d_ecall(bm25_a3d_oncall_body, id, d0, d1, a0, a1, p3d_estack_top());
+}
+
+uint64_t bm25_p3d_engine_run(uint64_t (*fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t), uint32_t a, uint32_t b,
+                             uint32_t c, uint32_t d, uint32_t e)
+{
+    return bm25_p3d_ecall(fn, a, b, c, d, e, p3d_estack_top());
+}
+
+#endif /* BM25_PPC3D */
 
 __asm__(
     "    .section .text.bm25cpu3, \"ax\"\n"

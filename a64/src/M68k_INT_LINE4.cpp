@@ -16,6 +16,9 @@
 #include <emu68/m68k/bcd_arithmetic>
 
 #include "RegisterMapping.h"
+#ifdef BIGMIG_DE25
+#include "de25_ppcdiag.h"
+#endif
 
 register uint64_t (*ARMCode)() __asm__("x12");
 

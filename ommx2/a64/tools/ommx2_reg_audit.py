@@ -21,6 +21,9 @@ import sys
 ALLOW = [
     re.compile(r"^bm25_irq_entry$"),            # de25/src/de25_irq.c: saves q0-q31, restores them
     re.compile(r"^bm25_serror_entry$"),         # the same, for SErrors
+    re.compile(r"^bm25_ppc_vectors$"),          # de25/src/de25_ppc.c: cpu3's PPC exception entry, saves q0-q31, restores them
+    re.compile(r"^bm25_ppcbus_q_to_frame$"),    # de25/src/de25_ppcbus.c: cpu3, inside that entry: READS one v-register
+                                                #   (str q<n>) into the entry's saved copy after SYSHandler loaded it
     re.compile(r"^_ZN5Emu683PPC"),              # the PPC core: v22-v26 are its GPR file; not run on this core
     re.compile(r"^ommx2_file_(zero|save|load)$"),   # ommx2_emit.c: the leaf routines that ARE the file's save/load/zero
     re.compile(r"^ommx2_bank_"),                # ommx2_banks.c: the per-task bank switch (through the three above)

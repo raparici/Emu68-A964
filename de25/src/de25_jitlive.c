@@ -16,11 +16,12 @@
 #include "lists.h"
 #include "tlsf.h"
 #include "bigmig_de25.h"
+#include "devicetree.h"
 
 extern struct M68KState *__m68k_state;
-extern uint32_t EPOCH;                      /* a64/src/M68k_LINEF.c: bumped at every CINVA            */
-extern void LRU_InvalidateAll(void);         /* a64/src/ExecutionLoop.c                                */
-extern void *m68k_jit_virt_base;             /* a64/src/aarch64/start.c: the JIT arena (and its alias) */
+extern void LRU_InvalidateAll(void);        /* a64/src/ExecutionLoop.c                                */
+#include "globals.h"
+#define m68k_jit_virt_base (globals.m68k_jit_virt_base)   /* a64/src/aarch64/start.c: the JIT arena (and its alias) */
 extern int bm25_guest_ignore;
 uint32_t bm25_launch_word(unsigned off);
 void bm25_health_word(unsigned off, uint32_t v);
@@ -70,13 +71,16 @@ static inline int guest_off(void)             { return !g_cache_on || g_mmu_nc; 
 
 static void retire_units(void)
 {
-    EPOCH++;
+    __m68k_state->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(__m68k_state->JIT_EPOCH);
     LRU_InvalidateAll();
 }
 
 static void update_mask(void)
 {
-    bm25_jit_ie_mask = (g_mode == MODE_VERIFY || g_mmu_nc) ? 0u : (uint32_t)CACR_IE;
+    uint32_t m = (g_mode == MODE_VERIFY || g_mmu_nc) ? 0u : (uint32_t)CACR_IE;
+    if (m != bm25_jit_ie_mask && __m68k_state)
+        __m68k_state->JIT_EPOCH++;
+    bm25_jit_ie_mask = m;
 }
 
 static inline uint32_t window_depth(uint32_t base)
@@ -143,6 +147,7 @@ void bm25_jit_flush_service(void)
         __m68k_state->JIT_UNIT_COUNT--;
     }
     __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
+    __m68k_state->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(__m68k_state->JIT_EPOCH);
     LRU_InvalidateAll();
 }
 
@@ -321,7 +326,7 @@ static void publish(void)
 
 void bm25_jitlive_init(void)
 {
-    extern int emu68_icnt;                  /* a64/src/aarch64/start.c: ICNT= from the bootargs */
+    uint32_t emu68_icnt = dt_get_property_value_u32(dt_find_node("/emu68/defaults"), "insn-count", EMU68_M68K_INSN_DEPTH, 0);
     bm25_health_word(BM25_H_JIT, 0);
     bm25_health_word(BM25_H_JIT2, 0);
     g_up = 0;

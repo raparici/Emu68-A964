@@ -14,6 +14,7 @@
 #include "support.h"
 #include "M68k.h"
 #include "bigmig_de25.h"
+#include "de25_ppcdiag.h"
 
 #define GICR_CTLR           0x0000u
 #define GICR_WAKER          0x0014u
@@ -120,11 +121,12 @@ static void bm25_irq_handler_body(const uint64_t *frame)
             {
                 extern void bm25_jitlive_tick(uint64_t elr);
                 bm25_jitlive_tick(frame[21]);       /* the interrupted PC, as the entry saved it */
+                extern void bm25_vbr_tick(uint64_t elr);
+                bm25_vbr_tick(frame[21]);
             }
         }
         bm25_stop_if_requested();
         bm25_tick_poll();                   /* an external reset (HEALTH = RESET, CPU_OFF), or the */
-                                            /* IPL into INTF                                       */
         bm25_zz9000_tick();                 /* the ZZ9000 card's deferred work (de25_zz9000.c):    */
                                             /* scan-out / palette pushes, a queued-blit slice      */
         bm25_uaesnd_tick();
@@ -133,6 +135,10 @@ static void bm25_irq_handler_body(const uint64_t *frame)
             bm25_dtree_live_tick();
             bm25_a3d_sec_tick(g_ticks / TICKS_PER_MS);
             bm25_chipmirror_sec();          /* the chip RAM mirror: its health check */
+#if BM25_PPC3D
+            extern void bm25_p3d_sec_tick(void);
+            bm25_p3d_sec_tick();
+#endif                                      /* while the PPC runs (de25_ppc.c)                      */
         }
         return;
     } else if (id < 1020) {

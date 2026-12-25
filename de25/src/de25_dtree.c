@@ -16,9 +16,15 @@
 #include "boards.h"
 #include "version.h"
 #include "bigmig_de25.h"
+#ifndef BM25_PPC
+#define BM25_PPC 0                      /* the PPC */
+#endif
 
 __attribute__((aligned(4096)))
 #include "devicetree_rom.h"
+#if BM25_PPC && defined(BM25_PPC3D) && BM25_PPC3D
+#include "de25_ppc3d.h"
+#endif
 
 const char *bm25_bootargs(void);                                    /* de25_board.c */
 uint32_t    bm25_launch_word(unsigned off);                         /* de25_board.c */
@@ -152,6 +158,27 @@ static void build_fdt(void)
           }
       }
       prop_str("variant", "bigmig");
+#if BM25_PPC
+      {
+          extern uint32_t bm25_ppc_version(const void **val);     /* de25_ppc.c: 0 = not in PPC mode */
+          const void *v;
+          const uint32_t n = bm25_ppc_version(&v);
+          if (n)
+              prop_bytes("version", (const char *)v, n);
+      }
+#endif
+#if BM25_PPC && defined(BM25_PPC3D) && BM25_PPC3D
+      {
+          extern int bm25_ppc_mode(void);
+          if (bm25_ppc_mode()) {
+              static const uint32_t cell[3] = { BM25_P3D_PORT, BM25_P3D_ABI, BM25_P3D_FEATURES };
+              char be[12];
+              for (unsigned i = 0; i < 12u; i++)
+                  be[i] = (char)(cell[i >> 2] >> (24u - 8u * (i & 3u)));
+              prop_bytes("bigmig,ppc3d", be, sizeof(be));
+          }
+      }
+#endif
       {
           char name[BM25_L_HOST_NAME_LEN + 1];
           bm25_launch_bytes(BM25_L_HOST_NAME, name, sizeof(name));

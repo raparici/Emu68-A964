@@ -30,6 +30,10 @@
 
 #define jit_tlsf DO_NOT_USE_jit_tlsf
 
+#if defined(BIGMIG_DE25) && !defined(BM25_PPC_QUIET)
+#define BM25_PPC_QUIET 1
+#endif
+
 namespace Emu68::PPC {
 
 LRUCache __used__ cache __attribute__((aligned(64)));
@@ -219,6 +223,11 @@ static inline void setLastPC(uint32_t pc)
     __asm__ volatile("mov " CTX_LAST_PC_ASM ", %w0": :"r"(pc));
 }
 
+extern "C" void __attribute__((weak)) ppc_platform_poll(volatile uint64_t *ints)
+{
+    (void)ints;
+}
+
 void PPCMainLoop()
 {
     uint32_t LastPC;
@@ -234,6 +243,8 @@ void PPCMainLoop()
         /* Load m68k context and last used PC counter into temporary register */ 
         LastPC = getLastPC();
         ctx = GET_HOST_CTX();
+
+        ppc_platform_poll(&ctx->INT64);
 
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
@@ -260,7 +271,12 @@ void PPCMainLoop()
                 }
             }
 
-            if (vector == 0x500) ctx->INT.EXT = 0;
+            if (vector == 0x500) {
+                ctx->INT.EXT = 0;
+#ifdef BIGMIG_DE25
+                __asm__ volatile("dmb ish" ::: "memory");
+#endif
+            }
 
             if (vector) {
                 /*
@@ -396,6 +412,17 @@ extern "C" void InitPPC()
     Emu68::PPC::local_state = (struct Emu68::PPC::PPCLocalState *)tlsf_malloc(tlsf, sizeof(Emu68::PPC::PPCLocalState)*(JCCB_INSN_DEPTH_MASK + 1)*2);
     kprintf("[PPC] ICache array at %p\n", Emu68::PPC::ICache);
 
+#if defined(BIGMIG_DE25) && BM25_PPC_QUIET
+    {
+        uint8_t *k = &Emu68::PPC::ppc_rom_img[0x7800];
+        if (k[0] == 0x94 && k[1] == 0x21 && k[2] == 0xfe && k[3] == 0x80) {
+            k[0] = 0x4e; k[1] = 0x80; k[2] = 0x00; k[3] = 0x20;
+            kprintf("[PPC] kernel kprintf off (BM25_PPC_QUIET)\n");
+        } else {
+            kprintf("[PPC] kernel kprintf NOT patched: %02x%02x%02x%02x at +0x7800\n", k[0], k[1], k[2], k[3]);
+        }
+    }
+#endif
     kprintf("[PPC] Mapping PPC ROM at 0x%08x - 0x%08x\n", 0xfff00000, 0xfff00000 + Emu68::PPC::ppc_rom_img_len - 1);
     kprintf("[PPC] Mapping PPC boot stack at 0x%08x - 0x%08x\n", 0xfff00000 - sizeof(Emu68::PPC::ppc_tmp_stack), 0xfff00000 - 1);
     mmu_map(mmu_virt2phys((uintptr_t)Emu68::PPC::ppc_rom_img), 0xfff00000, Emu68::PPC::ppc_rom_img_len, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);

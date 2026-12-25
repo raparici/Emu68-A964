@@ -11,17 +11,37 @@
 #include <stdint.h>
 
 void kprintf(const char *fmt, ...);
-void put_4k_page(uintptr_t phys, uintptr_t virt, uint32_t attr_low, uint32_t attr_high);
+#include "mmu.h"
 uint64_t bm25_a3d_rcall(uint32_t (*fn)(uint32_t, uint32_t, uint32_t), uint32_t a, uint32_t b, uint32_t c);
 int bm25_cpu3_drain(void);
 uint32_t a3d_touch(uint32_t lo, uint32_t hi, uint32_t why);
 extern volatile uint32_t g_bm25_a3d_busy;
 int bm25_on_cpu3(void);
+#if BM25_PPC3D
+static volatile uint32_t g_ap_c3_svc, g_ap_c3_busy;
+static inline int ap_c3_svc(void)
+{
+    return g_ap_c3_svc && bm25_on_cpu3();
+}
+#define AP_BUSY(v)  do { if (ap_c3_svc()) g_ap_c3_busy = (v); else g_bm25_a3d_busy = (v); } while (0)
+#else
+#define AP_BUSY(v)  g_bm25_a3d_busy = (v)
+#endif
 static inline int ap_in_agent(void)
 {
+#if BM25_PPC3D
+    if (ap_c3_svc())
+        return g_ap_c3_busy;
+#endif
     return g_bm25_a3d_busy || bm25_on_cpu3();
 }
 extern char __bootstrap_start[], __vectors_start[];
+#if BM25_PPC3D
+#include "de25_p3dlock.h"
+#include "de25_ppc3d.h"
+#else
+#define P3D_HOLD() do { } while (0)
+#endif
 
 #define AP_KEYS3D           24u         /* a3d_agent.h A3D_MAX_CTX * A3D_PROT_SLOTS (de25_a3d.c asserts it)          */
 #define AP_QKEYS            4u          /* the RTG blit queue's covered memory (zz_card.c ZZ_COVER_MAX)              */
@@ -116,7 +136,7 @@ static int ap_split_ensure(uint32_t va2m)
         __asm__ volatile("dsb ishst" ::: "memory");
         ap_tlbi_page(va2m);
         __asm__ volatile("dsb ish; isb" ::: "memory");
-        put_4k_page(pa, va2m, 0, 0);            /* upstream allocates the table (the entry is rewritten below)    */
+        mmu_map(pa, va2m, 4096, 0, 0);
         uint64_t *l3 = ap_l3(va2m);
         if (!l3)
         {
@@ -206,6 +226,32 @@ static int ap_apply(void)
     g_bm25_prot_on = pages != 0;
     return 1;
 }
+
+#if BM25_PPC3D
+uint32_t g_ap_c3_touch, g_ap_c3_done, g_ap_c3_fw, g_ap_retry2, g_ap_retry3;    /* de25_ppc.c's [PPC3D] prot line */
+
+static int ap_mapped(uint32_t va)
+{
+    const uint64_t *l2e = ap_l2(va);
+    if (!l2e)
+        return 0;
+    if ((*l2e & 3u) == 1u)
+        return 1;
+    const uint64_t *l3e = ap_l3(va);
+    return l3e && (*l3e & 3u) == 3u;
+}
+
+static int ap_ppc_win(uint64_t esr, uint64_t far)
+{
+    return g_bm25_ppc_mode && bm25_p3d_prot3_candidate(esr, far, g_win_lo, g_win_hi);
+}
+
+void bm25_a3d_prot_win(uint32_t *lo, uint32_t *hi)
+{
+    *lo = g_win_lo;
+    *hi = g_win_hi;
+}
+#endif
 
 void bm25_a3d_prot_window(uint32_t lo, uint32_t bytes)
 {
@@ -304,22 +350,50 @@ static int ap_key_on_page(const ap_key *k, uint32_t page)
     return k->hi && page < ((k->hi + 0xFFFu) & ~0xFFFu) && page + 0x1000u > (k->lo & ~0xFFFu);
 }
 
+#if BM25_PPC3D
+static int ap_fault(uint64_t esr, uint64_t far, uint64_t elr, int ppc)
+#else
 int bm25_a3d_prot_fault(uint64_t esr, uint64_t far, uint64_t elr)
+#endif
 {
+#if BM25_PPC3D
+    if (!g_bm25_prot_on && !ap_ppc_win(esr, far))
+#else
     if (!g_bm25_prot_on)
+#endif
         return 0;
     if ((esr & 0x3Cu) != 0x04u)                 /* DFSC 0b0001xx: a translation fault (what a protected page gives) */
         return 0;
+    P3D_HOLD();
     if ((far >> 32) == 1u || (far >> 32) == 0xffffffffu)
         far &= 0xffffffffu;                     /* upstream's mirrors of the guest's 4 GB */
     if (!(far >> 32) && (uint32_t)far - g_win_lo < g_win_hi - g_win_lo && bm25_cpu3_drain()
         && !ap_page_protected((uint32_t)far))
         return 1;   /* the replay was changing the window's pages (a break-before-make's moment): run the access again */
+#if BM25_PPC3D
+    if (g_bm25_ppc_mode && !(far >> 32) &&
+        bm25_p3d_prot_verdict(g_win_hi && (uint32_t)far - g_win_lo < g_win_hi - g_win_lo,
+                              ap_page_protected((uint32_t)far), ap_mapped((uint32_t)far)) == BM25_P3D_V_RETRY)
+    {
+        if (ppc)
+            g_ap_retry3++;
+        else
+            g_ap_retry2++;
+        return 1;
+    }
+#endif
     if ((far >> 32) || !ap_page_protected((uint32_t)far))
         return 0;
     const uint32_t a = (uint32_t)far;
     g_ap_faults++;
+#if BM25_PPC3D
+    const int fw = elr >= (uintptr_t)__bootstrap_start && elr < (uintptr_t)__vectors_start + 0x800u;
+    if (ppc && fw)
+        g_ap_c3_fw++;
+    if (!ppc && (fw || ap_in_agent()))
+#else
     if ((elr >= (uintptr_t)__bootstrap_start && elr < (uintptr_t)__vectors_start + 0x800u) || ap_in_agent())
+#endif
     {
         if (g_ap_self++ < 4u)
             kprintf("[DE25] 3D protection: firmware code at %p touched protected $%08x -- released (hold)\n",
@@ -346,9 +420,19 @@ int bm25_a3d_prot_fault(uint64_t esr, uint64_t far, uint64_t elr)
     if (pending)
     {
         /* the guest CPU reached work it was promised: finish the contexts this page belongs to */
-        g_bm25_a3d_busy = 1;
+        AP_BUSY(1);
+#if BM25_PPC3D
+        const uint32_t n = (uint32_t)bm25_a3d_rcall(a3d_touch, page, page + 0x1000u,
+                                                    AP_TOUCH_FAULT | (inside ? 0u : AP_TOUCH_SHARED));
+        if (ppc)
+        {
+            g_ap_c3_touch++;
+            g_ap_c3_done += n;                  /* ... and it finished n contexts' promised work */
+        }
+#else
         (void)bm25_a3d_rcall(a3d_touch, page, page + 0x1000u, AP_TOUCH_FAULT | (inside ? 0u : AP_TOUCH_SHARED));
-        g_bm25_a3d_busy = 0;
+#endif
+        AP_BUSY(0);
     }
     if (qpending)
     {
@@ -375,8 +459,26 @@ int bm25_a3d_prot_fault(uint64_t esr, uint64_t far, uint64_t elr)
     return 1;
 }
 
+#if BM25_PPC3D
+int bm25_a3d_prot_fault(uint64_t esr, uint64_t far, uint64_t elr)
+{
+    return ap_fault(esr, far, elr, 0);
+}
+
+uint64_t bm25_a3d_prot_fault_ppc(uint32_t esr, uint32_t far, uint32_t elr_lo, uint32_t elr_hi, uint32_t unused)
+{
+    (void)unused;
+    g_ap_c3_busy = 0;
+    g_ap_c3_svc = 1;
+    const int r = ap_fault(esr, far, (uint64_t)elr_hi << 32 | elr_lo, 1);
+    g_ap_c3_svc = 0;
+    return (uint64_t)r;
+}
+#endif
+
 static uint32_t ap_fence3d(uint32_t lo, uint32_t hi)
 {
+    P3D_HOLD();
     bm25_cpu3_drain();
     if (!g_bm25_prot_on || ap_in_agent())
         return 0;
@@ -386,9 +488,9 @@ static uint32_t ap_fence3d(uint32_t lo, uint32_t hi)
             hit = 1;
     if (!hit)
         return 0;
-    g_bm25_a3d_busy = 1;
+    AP_BUSY(1);
     (void)bm25_a3d_rcall(a3d_touch, lo, hi, AP_TOUCH_FENCE);
-    g_bm25_a3d_busy = 0;
+    AP_BUSY(0);
     return 1;
 }
 
@@ -400,6 +502,7 @@ void bm25_a3d_fence(uint32_t lo, uint32_t hi)
 uint32_t g_ap_qdma;
 uint32_t bm25_a3d_fence_dma(uint32_t lo, uint32_t hi)
 {
+    P3D_HOLD();
     const uint32_t did = ap_fence3d(lo, hi);
     if (!g_qcovered || ap_in_agent())
         return did;
@@ -419,6 +522,7 @@ uint32_t bm25_a3d_fence_dma(uint32_t lo, uint32_t hi)
 
 uint32_t bm25_a3d_fence_of(uint32_t lo, uint32_t hi)
 {
+    P3D_HOLD();
     bm25_cpu3_drain();
     if (!g_bm25_prot_on || ap_in_agent())
         return 0;
@@ -428,9 +532,9 @@ uint32_t bm25_a3d_fence_of(uint32_t lo, uint32_t hi)
             hit = 1;
     if (!hit)
         return 0;
-    g_bm25_a3d_busy = 1;
+    AP_BUSY(1);
     const uint32_t f = (uint32_t)bm25_a3d_rcall(bm25_a3d_fence_of_c, lo, hi, 0);
-    g_bm25_a3d_busy = 0;
+    AP_BUSY(0);
     return f;
 }
 
@@ -439,12 +543,13 @@ static uint32_t ap_fence_try(uint32_t fence, uint32_t every)
 {
     if (fence == 0)
         return 1;
+    P3D_HOLD();
     bm25_cpu3_drain();
     if (ap_in_agent())
     {
         return a3d_fence_presented(fence);
     }
-    g_bm25_a3d_busy = 1;
+    AP_BUSY(1);
     uint32_t ready = (uint32_t)bm25_a3d_rcall(bm25_a3d_fence_presented_c, fence, 0, 0);
     if (!ready)
     {
@@ -452,7 +557,7 @@ static uint32_t ap_fence_try(uint32_t fence, uint32_t every)
         if ((++n_ask % every) == 0)
             ready = (uint32_t)bm25_a3d_rcall(bm25_a3d_fence_try_c, fence, 0, 0);
     }
-    g_bm25_a3d_busy = 0;
+    AP_BUSY(0);
     return ready;
 }
 
@@ -468,12 +573,13 @@ uint32_t bm25_a3d_fence_kick(uint32_t fence)
 
 void bm25_a3d_fence_wait(uint32_t fence)
 {
+    P3D_HOLD();
     bm25_cpu3_drain();
     if (fence == 0 || ap_in_agent())
         return;
-    g_bm25_a3d_busy = 1;
+    AP_BUSY(1);
     (void)bm25_a3d_rcall(bm25_a3d_fence_wait_c, fence, 0, 0);
-    g_bm25_a3d_busy = 0;
+    AP_BUSY(0);
 }
 
 static void ap_qfinish(void)

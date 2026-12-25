@@ -16,11 +16,15 @@
 register __uint128_t ommx2_resident_q16 asm("q16");
 register __uint128_t ommx2_resident_q17 asm("q17");
 register __uint128_t ommx2_resident_q18 asm("q18");
+#if __has_include("../../a64/include/RegLock.h")
+#include "../../a64/include/RegLock.h"
+#else
 register __uint128_t ommx2_resident_q22 asm("q22");
 register __uint128_t ommx2_resident_q23 asm("q23");
 register __uint128_t ommx2_resident_q24 asm("q24");
 register __uint128_t ommx2_resident_q25 asm("q25");
 register __uint128_t ommx2_resident_q26 asm("q26");
+#endif
 register __uint128_t ommx2_resident_q27 asm("q27");
 register __uint128_t ommx2_resident_q28 asm("q28");
 register __uint128_t ommx2_resident_q29 asm("q29");

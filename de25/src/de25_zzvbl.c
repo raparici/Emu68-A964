@@ -177,6 +177,31 @@ static void zv_init(void)
             ZV_POLL_US, ZV_TIGHT_US, zv_timer ? "the virtual timer, PPI 27" : "the tick only");
 }
 
+#if BM25_PPC
+int bm25_ppc_l2_open(void);
+#endif
+static inline int zv_guest_irq(void)
+{
+    extern struct M68KState *__m68k_state;
+    const struct M68KState *c = __m68k_state;
+    if (!c || !c->INT64)
+        return 0;
+    if (c->INTF.ARM_err)
+        return 1;                       /* level 7: always taken */
+    unsigned lvl = c->INTF.IPL;
+    if (c->INTF.ARM && lvl < 6u)
+        lvl = 6u;                       /* ProcessIRQ's own order (ExecutionLoop.c) */
+    else if (c->INTF.PPC && lvl < 2u
+#if BM25_PPC
+             && bm25_ppc_l2_open()
+#endif
+            )
+        lvl = 2u;
+    uint32_t sr;
+    __asm__ volatile("umov %w0, " REG_SR_ASM : "=r"(sr));
+    return lvl == 7u || lvl > ((sr >> 8) & 7u);
+}
+
 static uint32_t zv_wait(uint32_t v, uint64_t nx)
 {
     const uint64_t t0 = zv_cnt();
@@ -186,7 +211,7 @@ static uint32_t zv_wait(uint32_t v, uint64_t nx)
         __asm__ volatile("mrs %0, S3_0_C12_C12_2" : "=r"(hp));     /* ICC_HPPIR1_EL1 */
         __asm__ volatile("mrs %0, ISR_EL1" : "=r"(isr));
         hp &= 0xFFFFFFu;
-        if ((hp < 1020u && hp != ZV_PPI) || (isr & 0x100u)) {
+        if ((hp < 1020u && hp != ZV_PPI) || (isr & 0x100u) || zv_guest_irq()) {   /* or a guest interrupt request */
             zv_cut = 1;                     /* vsyncfix: the loop's next read may have lost the window to a handler */
             break;
         }
@@ -237,7 +262,7 @@ uint32_t bm25_zzvbl_status(void *ud)
         zv.run = 1;
         zv.run_t0 = now;
     }
-    if (zv.run >= 3u && !zv_off && now - zv.run_t0 < zv_cap) {
+    if (zv.run >= 3u && !zv_off && now - zv.run_t0 < zv_cap && !zv_guest_irq()) {
         const uint32_t v2 = zv_wait(v, nx);
         if (v2 != v) {
             v = v2;

@@ -25,8 +25,12 @@
 
 int bm25_bigmig_prop(const char *name, uint32_t *a, uint32_t *b);   /* de25_board.c */
 const char *bm25_bootargs(void);                                     /* de25_board.c: /chosen/bootargs */
-extern void *m68k_jit_phys_base;                                     /* a64 start.c */
-extern void *ppc_jit_phys_base;
+#include "globals.h"
+#if BM25_PPC3D
+#include "de25_p3dlock.h"
+#endif
+#define m68k_jit_phys_base (globals.m68k_jit_phys_base)                     /* a64 start.c */
+#define ppc_jit_phys_base (globals.ppc_jit_phys_base)
 
 /* The blit queue's seams in zz_card.c (header-free there, as on the DE10). */
 extern int  zz_blitq_pending(void);
@@ -286,6 +290,9 @@ static void zz9000_qdrain(void)
 
 static void map(struct ExpansionBoard *b)
 {
+#if BM25_PPC3D
+    P3D_HOLD();
+#endif
     if (!b->map_base || (b->map_base & (ZZ_REG_PAGE - 1))) {
         kprintf("[DE25] ZZ9000: base $%08x not 64 KB-aligned -- NOT mapped\n", b->map_base);
         return;
@@ -342,6 +349,8 @@ static struct ExpansionBoard board = {
 
 static void * __attribute__((used, section(".boards.z3"))) _board = &board;
 
+static void zz9000_sweep_knob(void);
+
 void bm25_zz9000_init(void)
 {
     uint32_t pa, size;
@@ -377,6 +386,7 @@ void bm25_zz9000_init(void)
     kprintf("[DE25] ZZ9000: board on (MNT $6D6E/4, 64 MB), VRAM %08x-%08x (Emu68's own memory from %08x), "
             "firmware alias %p\n", pa, (uint32_t)(end - 1), (uint32_t)free_end, (void *)(vram_alias + ZZ_REG_PAGE));
     zz9000_latch_setup();
+    zz9000_sweep_knob();
 
     /* The card's Ethernet: the rings, non-cacheable like every page shared with Main (HDFBOX's idiom). */
     if (!bm25_bigmig_prop("zznet", &pa, &size) || !size) {
@@ -396,6 +406,9 @@ void bm25_zz9000_init(void)
 
 void bm25_zz9000_reset(void)
 {
+#if BM25_PPC3D
+    P3D_HOLD();
+#endif
     bm25_cpu3_drain();
     bm25_a3d_prot_reset();
     if (regbase) {
@@ -450,6 +463,9 @@ int bm25_zz9000_z3_write(uint32_t far, uint64_t value, int size)
         }
         return 1;
     }
+#if BM25_PPC3D
+    P3D_HOLD();
+#endif
     bm25_cpu3_drain();
     if (size <= 4) {
         zz_card_mmio_write(&g_zz_card, off, (uint32_t)value, (unsigned)size);
@@ -476,6 +492,9 @@ int bm25_zz9000_z3_read(uint32_t far, uint64_t *value, int size)
         }
         return 1;
     }
+#if BM25_PPC3D
+    P3D_HOLD();
+#endif
     bm25_cpu3_drain();
     zz_rd_size = (unsigned)size;
     if (size <= 4) {
@@ -665,6 +684,9 @@ int bm25_zz9000_vram_dma(uint32_t guest, uint32_t len, uint32_t *phys, uintptr_t
     uint32_t lo, hi, did = 0;
     if (!bm25_zz9000_vram_window(&lo, &hi) || guest < lo || guest >= hi || len > hi - guest)
         return 0;
+#if BM25_PPC3D
+    P3D_HOLD();
+#endif
     if (len) {
         did = bm25_a3d_fence_dma(guest, guest + len);
         if (zz_blitq_pending()) {
@@ -717,6 +739,18 @@ ZZ_NO_SIMD int bm25_zz9000_hdmi_phase(uint32_t *since, uint32_t *frame, uint32_t
 
 #define ZZ_SWEEP_LINES  672u
 static uint32_t sweep_pos;              /* board offset of the next slice, inside the scanned surface */
+static uint32_t sweep_lines = ZZ_SWEEP_LINES;
+
+static void zz9000_sweep_knob(void)
+{
+    extern int bm25_bigmig_u32(const char *name, uint32_t *v);
+    uint32_t n;
+    if (bm25_bigmig_u32("zz-sweep-lines", &n)) {
+        sweep_lines = n > 65536u ? 65536u : n;
+        kprintf("[DE25] ZZ9000: VRAM sweep %u lines a tick (/bigmig zz-sweep-lines; default %u)%s\n", sweep_lines,
+                ZZ_SWEEP_LINES, sweep_lines ? "" : " -- OFF: CPU drawing reaches the screen only through card ops");
+    }
+}
 
 static void zz9000_sweep(void)
 {
@@ -732,7 +766,9 @@ static void zz9000_sweep(void)
         return;
     if (sweep_pos < lo || sweep_pos >= hi)
         sweep_pos = (uint32_t)lo;
-    uint64_t end = (uint64_t)(sweep_pos & ~63u) + (uint64_t)ZZ_SWEEP_LINES * 64u;
+    if (!sweep_lines)
+        return;
+    uint64_t end = (uint64_t)(sweep_pos & ~63u) + (uint64_t)sweep_lines * 64u;
     if (end > hi)
         end = hi;
     for (uintptr_t a = vram_alias + (sweep_pos & ~63u); a < vram_alias + end; a += 64)
@@ -760,9 +796,18 @@ void bm25_zz9000_tick(void)
     mhi_fw_tick();
 
     extern volatile uint32_t g_bm25_a3d_busy;
+#if BM25_PPC3D
+    uint32_t p3d_tick = 0;
+    if (g_bm25_a3d_busy || bm25_cpu3_async_busy() || !bm25_p3d_tick_lock(&p3d_tick)) {
+#else
     if (g_bm25_a3d_busy || bm25_cpu3_async_busy()) {
+#endif
         extern uint32_t g_bm25_cpu3_up;
+#if BM25_PPC3D
+        if (zz_spr_hw_on && (g_bm25_cpu3_up || g_bm25_ppc_mode))
+#else
         if (zz_spr_hw_on && g_bm25_cpu3_up)
+#endif
             zz_sprite_hw_push(0);
         return;
     }
@@ -784,4 +829,7 @@ void bm25_zz9000_tick(void)
     zz9000_sprite_service();
     zz_blitq_tick();
     zz9000_sweep();
+#if BM25_PPC3D
+    bm25_p3d_unlock(p3d_tick);
+#endif
 }

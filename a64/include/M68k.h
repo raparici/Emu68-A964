@@ -120,6 +120,9 @@ struct M68KState
     volatile uint8_t * PPC_EE_FLAG;
 
     uint64_t JIT_EPOCH;
+#ifdef BIGMIG_DE25
+    void *   BM25_ITC;
+#endif
 };
 
 struct M68KTranslationUnit
@@ -252,6 +255,17 @@ struct TranslatorContext {
 #define JC2_CHIP_SLOWDOWN_RATIO_MASK    0x07
 #define JC2B_BLITWAIT                   11
 #define JC2F_BLITWAIT                   (1 << JC2B_BLITWAIT)
+#ifdef BIGMIG_DE25
+#define BM25_JC2F_NO_INLOOP             (1 << 16)
+#define BM25_JC2F_NO_CHAIN              (1 << 17)
+#define BM25_JC2F_NO_BACKEDGE           (1 << 18)
+#define BM25_JC2F_NO_FWDSKIP            (1 << 19)
+#define BM25_JC2F_NO_NZCV               (1 << 20)
+#define BM25_JC2F_NO_KNOWNJMP           (1 << 21)
+#define BM25_JC2F_NO_INTFOLD            (1 << 22)
+#define BM25_JC2F_NO_ENBRK              (1 << 23)
+#define BM25_JC2F_NO_ITC                (1 << 24)
+#endif
 #define JC2B_INT_FROM_ARM               29
 #define JC2F_INT_FROM_ARM               (1 << JC2B_INT_FROM_ARM)
 #define JC2B_INT_FROM_PPC               30
@@ -688,6 +702,10 @@ void EMIT_LoadFromEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, 
 void EMIT_StoreToEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, int sign_extend);
 void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...);
 uint32_t EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_count_fixup, uint16_t *pc);
+#ifdef BIGMIG_DE25
+int EMIT_KnownTargetExit(struct TranslatorContext *ctx, uint16_t *pc);
+int EMIT_IndirectExit(struct TranslatorContext *ctx);
+#endif
 void M68K_RequestLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
 uint32_t M68K_GetLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
 void M68K_RequestJoin(struct TranslatorContext *ctx, uint16_t *target, uint32_t *branch, uint32_t type);

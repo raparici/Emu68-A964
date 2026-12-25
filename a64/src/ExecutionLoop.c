@@ -15,6 +15,12 @@
 #include "disasm.h"
 #include "RegisterMapping.h"
 #include "globals.h"
+#ifdef BIGMIG_DE25
+#include "de25_ppcdiag.h"
+#endif
+#if defined(BIGMIG_DE25) && BM25_PPC
+int bm25_ppc_l2_open(void);
+#endif
 
 #ifdef PISTORM_CLASSIC
 #define PS_PROTOCOL_IMPL
@@ -436,7 +442,11 @@ void ProcessIRQ(struct M68KState *ctx)
         {
             level = 6;
         }
-        else if (ctx->INTF.PPC)
+        else if (ctx->INTF.PPC
+#if defined(BIGMIG_DE25) && BM25_PPC
+                 && bm25_ppc_l2_open()
+#endif
+                )
         {
             level = 2;
         }
@@ -476,6 +486,7 @@ void ProcessIRQ(struct M68KState *ctx)
     SR = getSR();
 
     int IPL_mask = (SR & SR_IPL) >> SRB_IPL;
+
 
     /* Any unmasked interrupts? Proceess them */
     if (level == 7 || level > IPL_mask)
@@ -533,7 +544,9 @@ void InterpreterLoop()
     struct M68KState *ctx = getCTX();
 
     /* Prepare vector 0; 1 which gets added to the INSN_COUNTER after every executed instruction */
+#ifndef BM25_OMMX2
     asm volatile("mov v22.d[1], xzr\n\tmov v22.d[0], %0"::"r"(1));
+#endif
 
     /* ARMCode pointer misused - it will hold interpreter jump table instead */
     extern INTERPRET_Function __interpreter_jumptable_start __attribute__((aligned(4096)));
@@ -573,7 +586,11 @@ void InterpreterLoop()
         code(opcode);
 
         /* Increase instruction counter */
+#ifdef BM25_OMMX2
+        reserved_reg_q20 = vsetq_lane_u64(vgetq_lane_u64(reserved_reg_q20, 0) + 1, reserved_reg_q20, 0);
+#else
         reserved_reg_q20 = vaddq_u64(reserved_reg_q20, reserved_reg_q22);
+#endif
 
         /* Check if any interrupts are pending, modify PC and stack if necessary */
         if (unlikely(ctx->INT64 != 0))
@@ -588,7 +605,9 @@ void TraceInterpreterLoop()
     struct M68KState *ctx = getCTX();
 
     /* Prepare vector 0; 1 which gets added to the INSN_COUNTER after every executed instruction */
+#ifndef BM25_OMMX2
     asm volatile("mov v22.d[1], xzr\n\tmov v22.d[0], %0"::"r"(1));
+#endif
 
     /* ARMCode pointer misused - it will hold interpreter jump table instead */
     extern INTERPRET_Function __interpreter_jumptable_start __attribute__((aligned(4096)));
@@ -629,7 +648,11 @@ void TraceInterpreterLoop()
         code(opcode);
 
         /* Increase instruction counter */
+#ifdef BM25_OMMX2
+        reserved_reg_q20 = vsetq_lane_u64(vgetq_lane_u64(reserved_reg_q20, 0) + 1, reserved_reg_q20, 0);
+#else
         reserved_reg_q20 = vaddq_u64(reserved_reg_q20, reserved_reg_q22);
+#endif
 
         /*
             Per the 68k exception priority rules, within Group 1 Trace has
@@ -660,6 +683,15 @@ void TraceInterpreterLoop()
     } while (likely(ARMCode != NULL) && (getSR() & (SR_T0 | SR_T1)) != 0);
 }
 
+#ifdef BIGMIG_DE25
+extern uint32_t bm25_jit_ie_mask;
+extern volatile uint32_t bm25_jit_flush_req;
+extern void bm25_jit_flush_service(void);
+
+#include "de25_itc.h"
+static struct bm25_itc_entry bm25_itc[BM25_ITC_ENTRIES] __attribute__((aligned(64)));
+#endif
+
 void JITLoop()
 {
     struct M68KState *ctx = getCTX();
@@ -674,6 +706,9 @@ void JITLoop()
         if (unlikely(PC == 0)) {
             return;
         }
+#endif
+#ifdef BIGMIG_DE25
+        const uint64_t itc_epoch = ctx->JIT_EPOCH;
 #endif
         /*
             Find unit in the LRU, if faild in the hashtable and if that faild
@@ -711,6 +746,11 @@ void JITLoop()
             slot->cs_Epoch = slot_epoch;
         }
 
+#ifdef BIGMIG_DE25
+        if (likely(!(ctx->JIT_CONTROL2 & BM25_JC2F_NO_ITC)))
+            bm25_itc_fill(bm25_itc, PC, (uintptr_t)ARMCode, itc_epoch);
+#endif
+
         uintptr_t entry = (uintptr_t)ARMCode;
 
         /* Call the code */
@@ -736,6 +776,9 @@ void JITLoop()
             to run again.
         */
         if (unlikely(ARMCode == 0)) return;
+#ifdef BIGMIG_DE25
+        if (unlikely(!bm25_jit_ie_mask)) return;
+#endif
     }
 }
 
@@ -758,6 +801,13 @@ void JITLoopWithCRC32()
         /*
             Find unit without checking LRU
         */
+#ifdef BIGMIG_DE25
+        if (unlikely(bm25_jit_flush_req)) {
+            M68K_SaveContext(ctx);
+            bm25_jit_flush_service();
+            M68K_LoadContext(ctx);
+        }
+#endif
         struct M68KTranslationUnit *node = FindUnitNoLRU(cache);
 
         /* Save context, functions called below can */
@@ -792,6 +842,9 @@ void JITLoopWithCRC32()
             to run again.
         */
         if (unlikely(ARMCode == 0)) return;
+#ifdef BIGMIG_DE25
+        if (unlikely(getCACR() & bm25_jit_ie_mask)) return;
+#endif
     }
 }
 
@@ -800,6 +853,10 @@ void MainLoop()
     struct M68KState *ctx = getCTX();
 
     LRU_InvalidateAll();
+#ifdef BIGMIG_DE25
+    bm25_itc_init(bm25_itc);
+    ctx->BM25_ITC = bm25_itc;
+#endif
 
     M68K_LoadContext(ctx);
 
@@ -821,7 +878,11 @@ void MainLoop()
             TraceInterpreterLoop();
         }
         /* If caches are enabled, go into JIT loop */
+#ifdef BIGMIG_DE25
+        else if (likely(getCACR() & bm25_jit_ie_mask))
+#else
         else if (likely(getCACR() & CACR_IE))
+#endif
         {
             JITLoop();
         }

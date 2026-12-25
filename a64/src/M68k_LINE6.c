@@ -103,7 +103,12 @@ uint32_t EMIT_BRA(struct TranslatorContext *ctx, uint16_t opcode)
         ctx->tc_M68kCodePtr = (void *)((uintptr_t)bra_rel_ptr + bra_off);
     }
     else
+    {
+#ifdef BIGMIG_DE25
+        EMIT_KnownTargetExit(ctx, (uint16_t *)((uintptr_t)bra_rel_ptr + bra_off));
+#endif
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+    }
 
     return 1;
 }
@@ -185,6 +190,11 @@ static int ShortSkip(struct TranslatorContext *ctx, uint16_t *target)
     extern uint32_t insn_count;
     uint16_t *p = ctx->tc_M68kCodePtr;
     uint32_t n = 0;
+
+#ifdef BIGMIG_DE25
+    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_FWDSKIP)
+        return 0;
+#endif
 
     if (target <= p || M68K_JoinPending(ctx))
         return 0;

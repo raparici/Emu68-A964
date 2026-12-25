@@ -10,11 +10,19 @@ include(${CMAKE_CURRENT_LIST_DIR}/ppc-rom-stub.cmake)
 # newlib compat: math.h shim first on the system include path, for everything
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -isystem ${BM25_DIR}/compat")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -isystem ${BM25_DIR}/compat")
+if(CMAKE_C_FLAGS MATCHES "-DBM25_PPCDIAG=1")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DBM25_PPCDIAG=1")
+endif()
+if(CMAKE_C_FLAGS MATCHES "-DBM25_PPC_QUIET=([01])")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DBM25_PPC_QUIET=${CMAKE_MATCH_1}")
+endif()
 # ...and the force-include for the two submodule projects only (scoped by their project() call)
 set(CMAKE_PROJECT_capstone_INCLUDE ${CMAKE_CURRENT_LIST_DIR}/submodule-newlib.cmake)
 set(CMAKE_PROJECT_tinystl_INCLUDE ${CMAKE_CURRENT_LIST_DIR}/submodule-newlib.cmake)
 
 add_compile_definitions(PISTORM PISTORM_ANY_MODEL BIGMIG_DE25)
+set(ENABLE_DISASM OFF CACHE BOOL "Enable disassembler" FORCE)
+add_compile_definitions(MMU_POOL_SIZE=512)
 add_compile_definitions(EMU68_LRU_SET_COUNT=1024)
 set(BM25_CHIPMIRROR_DEFAULT 1 CACHE STRING "1 = the chip-RAM read mirror on at boot (the board's default); 0 = the twin")
 add_compile_definitions(BM25_CHIPMIRROR_DEFAULT=${BM25_CHIPMIRROR_DEFAULT})
@@ -36,6 +44,7 @@ function(bigmig_de25_finish)
         PROPERTIES HEADER_FILE_ONLY ON)
     target_sources(Emu68.elf PRIVATE
         ${BM25_DIR}/src/de25_board.c
+        ${BM25_DIR}/src/de25_capstone_compat.c
         ${BM25_DIR}/src/de25_seam.c
         ${BM25_DIR}/src/de25_irq.c
         ${BM25_DIR}/src/de25_c68prof.c
@@ -44,6 +53,7 @@ function(bigmig_de25_finish)
         ${BM25_DIR}/src/de25_bigmighd.c
         ${BM25_DIR}/src/de25_dtree.c
         ${BM25_DIR}/src/de25_fpres.c
+        ${BM25_DIR}/src/de25_vbr.c
         ${BM25_DIR}/src/de25_jitlive.c
         ${BM25_DIR}/src/de25_zz9000.c)    # last: its .boards.z3 slot follows every other board's
     set(BM25_UAS ${BM25_DIR}/../src/de10nano/uaesnd)
@@ -77,6 +87,13 @@ function(bigmig_de25_finish)
     target_sources(Emu68.elf PRIVATE ${BM25_DIR}/src/de25_a3d_cpu3.c)
     set_source_files_properties(${BM25_DIR}/src/de25_a3d_cpu3.c TARGET_DIRECTORY Emu68.elf
         PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only")
+    target_sources(Emu68.elf PRIVATE ${BM25_DIR}/src/de25_ppc.c ${BM25_DIR}/src/de25_ppc_poll.c
+        ${BM25_DIR}/src/de25_ppcbus.c)
+    target_sources(Emu68.elf PRIVATE ${BM25_DIR}/src/de25_ppcdiag.c)
+    set_source_files_properties(${BM25_DIR}/src/de25_ppcdiag.c TARGET_DIRECTORY Emu68.elf
+        PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-tree-loop-distribute-patterns")
+    set_source_files_properties(${BM25_DIR}/src/de25_ppc_poll.c ${BM25_DIR}/src/de25_ppcbus.c TARGET_DIRECTORY Emu68.elf
+        PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-tree-loop-distribute-patterns;-ffixed-x12;-ffixed-x13;-ffixed-x14;-ffixed-x15;-ffixed-x16;-ffixed-x17;-ffixed-x18;-ffixed-x19;-ffixed-x20;-ffixed-x21;-ffixed-x22;-ffixed-x23;-ffixed-x24;-ffixed-x25;-ffixed-x26;-ffixed-x27;-ffixed-x28;-ffixed-x29")
     set(BM25_A3D ${BM25_DIR}/../src/de10nano/agent3d)
     set(BM25_A3D_CORE ${BM25_A3D}/a3d_agent.c ${BM25_A3D}/a3d_draw.c ${BM25_A3D}/a3d_tex.c ${BM25_A3D}/a3d_bin.c
         ${BM25_A3D}/a3d_guest.c ${BM25_A3D}/a3d_heap.c ${BM25_A3D}/a3d_listdec.c ${BM25_A3D}/a3d_be_null.c
@@ -97,6 +114,10 @@ function(bigmig_de25_finish)
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-DRIX_STORE_SWAP=0;-fno-math-errno;-Wno-error=maybe-uninitialized;-include${BM25_A3D}/a3d_mglc_fw.h;${BM25_A3D_CTXLOCK}")
     target_link_options(Emu68.elf PRIVATE -Wl,--wrap=dt_parse -Wl,--wrap=intc_global_init
         -Wl,--wrap=disasm_print_arm_only)
+    if(NOT ENABLE_DISASM)
+        set_property(SOURCE ${CMAKE_SOURCE_DIR}/src/aarch64/vectors.c TARGET_DIRECTORY Emu68.elf
+            APPEND PROPERTY COMPILE_OPTIONS -DEMU68_ENABLE_DISASM=1)
+    endif()
     set_property(SOURCE ${CMAKE_SOURCE_DIR}/src/M68k_LINE4.c TARGET_DIRECTORY Emu68.elf
         APPEND PROPERTY COMPILE_OPTIONS -include ${BM25_DIR}/include/bm25_display_compat.h)
     # OMMX2's a64 backend: its two units, the wraps, the stub engine's JIT-callable flags, the ELF audit

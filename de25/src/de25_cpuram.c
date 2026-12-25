@@ -17,7 +17,8 @@
 #include "bigmig_de25.h"
 
 int bm25_bigmig_prop(const char *name, uint32_t *a, uint32_t *b);   /* de25_board.c */
-extern void *m68k_jit_phys_base;                                     /* a64 start.c: where the pool begins */
+#include "globals.h"
+#define m68k_jit_phys_base (globals.m68k_jit_phys_base)                     /* a64 start.c: where the pool begins */
 
 static uint32_t z3_pa, z3_size;
 static uint32_t z3_premap;      /* the pre-map's m68k base while it stands; 0 once torn down */
@@ -173,6 +174,11 @@ void bm25_cpuram_reset(void)
         z3_premap = BM25_FAST_Z3_M68K;
         kprintf("[DE25] reset: Z3 fast RAM pre-mapped again at $%08x\n", z3_premap);
     }
+}
+
+uint32_t bm25_cpuram_z3_configured(void)
+{
+    return z3_board.map_base;
 }
 
 uint32_t bm25_cpuram_phys(uint32_t m68k, uint32_t len)

@@ -18,6 +18,10 @@
 #include "bigmig_de25.h"
 #include "mmu.h"
 #include "de25_chipmirror.h"    /* core r40+: the chip-RAM read mirror's pending table (header-only) */
+#include "de25_ppcdiag.h"
+#include "de25_pace.h"
+#include "de25_seamlock.h"
+#include "de25_intfold.h"
 
 extern uintptr_t bm25_seam_va;
 void bm25_park(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
@@ -124,21 +128,41 @@ static inline void seam_reseed(void)
 }
 
 extern uint32_t g_bm25_cpu3_up;
+extern uint32_t g_bm25_seam_shared;
 int bm25_on_cpu3(void);
 void bm25_cpu3_poll_stop(void);
 static volatile uint32_t g_seam_lock;
 #define SEAM_LOCKED (1ull << 63)
 
+#if BM25_PPC
+#include "de25_ppc.h"
+extern int g_bm25_ppc_mode;
+void __attribute__((noreturn)) bm25_ppc_off(void);
+#define SEAM_SHARED()   bm25_seam_lock_needed(g_bm25_seam_shared, g_bm25_ppc_mode)
+static inline void seam_wait_stop(void)
+{
+    bm25_cpu3_poll_stop();
+    if (g_bm25_ppc_mode && g_bm25_ppc.stop && bm25_on_cpu3())
+        bm25_ppc_off();
+}
+#else
+#define SEAM_SHARED()   bm25_seam_lock_needed(g_bm25_seam_shared, 0)
+#define seam_wait_stop  bm25_cpu3_poll_stop
+#endif
+#define SEAM_HELD_BY_ME()   ((void)0)
+#define SEAM_HELD_BY_NONE() ((void)0)
+
 static inline uint64_t seam_lock(void)
 {
     uint64_t daif = 0;
-    if (__builtin_expect(g_bm25_cpu3_up != 0, 0)) {
+    if (__builtin_expect(SEAM_SHARED(), 0)) {
         __asm__ volatile("mrs %0, DAIF; msr daifset, #2" : "=r"(daif) :: "memory");
         while (__atomic_exchange_n(&g_seam_lock, 1u, __ATOMIC_ACQUIRE)) {
-            bm25_cpu3_poll_stop();
+            seam_wait_stop();
             __asm__ volatile("yield");
         }
         daif |= SEAM_LOCKED;
+        SEAM_HELD_BY_ME();
     }
     return daif;
 }
@@ -146,6 +170,7 @@ static inline uint64_t seam_lock(void)
 static inline void seam_unlock(uint64_t t)
 {
     if (t & SEAM_LOCKED) {
+        SEAM_HELD_BY_NONE();
         __atomic_store_n(&g_seam_lock, 0u, __ATOMIC_RELEASE);
         __asm__ volatile("msr DAIF, %0" :: "r"(t & ~SEAM_LOCKED) : "memory");
     }
@@ -153,7 +178,7 @@ static inline void seam_unlock(uint64_t t)
 
 static inline int seam_tick_here(void)
 {
-    return !(g_bm25_cpu3_up && bm25_on_cpu3());
+    return !(SEAM_SHARED() && bm25_on_cpu3());
 }
 
 /* one window cycle under the seam's lock */
@@ -552,26 +577,35 @@ static void ib_sync16(unsigned int d)
 
 static void ib_write16(unsigned int d)
 {
-    const unsigned int set = d & 0x8000u;
-    if (set)
-        g_ib_sh |= d & 0x7FFFu;
-    else
-        g_ib_sh &= ~(d & 0x7FFFu);
+    const struct bm25_ib_step s = bm25_ib_word(g_ib_sh, g_ib_fab, d, BM25_INTENA_VIRT);
+    g_ib_sh = s.sh;
+    g_ib_fab = s.fab;
+    if (s.act == BM25_IB_APPLY)
+        ipl_apply(g_ib_lvl);                    /* $4000 / $C000 with the master bit ours: no bus -- the gated level */
+    else if (s.act == BM25_IB_SYNC)
+        ib_sync16(s.wr);                        /* Paula, and the re-poll applies the level through the gate */
+}
+
+void bm25_sys_intena_shadow(uint64_t value);
+int bm25_intena_fast(uint32_t value)
+{
 #if BM25_INTENA_VIRT
-    if (__builtin_expect(g_ib_fab, 1)) {
-        if (d & 0x3FFFu)                        /* sources: to Paula, without the master bit (it stays on there) */
-            ib_sync16(set | (d & 0x3FFFu));     /* ...and the re-poll applies the level through the gate */
-        else if (d & 0x4000u)
-            ipl_apply(g_ib_lvl);
-        return;
+    uint64_t daif;
+    __asm__ volatile("mrs %0, DAIF; msr daifset, #2" : "=r"(daif) :: "memory");
+    const int ok = bm25_intfold_ok(value, g_ib_sh, g_ib_fab, bm25_seam_va != 0 && !g_seam_in_reset, BM25_INTENA_VIRT);
+    if (ok) {
+        bm25_sys_intena_shadow(value);          /* SYSWriteValToAddr's first step for far == INTENA */
+        const struct bm25_ib_step s = bm25_ib_word(g_ib_sh, g_ib_fab, value, BM25_INTENA_VIRT);
+        g_ib_sh = s.sh;
+        g_ib_fab = s.fab;
+        ipl_apply(g_ib_lvl);                    /* s.act is BM25_IB_APPLY: bm25_intfold_ok checked it */
     }
-    if (set && (d & 0x4000u)) {                 /* the first Enable since a reset: Paula's INTEN on, for good */
-        g_ib_fab = 1;
-        ib_sync16(d);
-        return;
-    }
+    __asm__ volatile("msr DAIF, %0" :: "r"(daif) : "memory");
+    return ok;
+#else
+    (void)value;
+    return 0;
 #endif
-    ib_sync16(d);
 }
 
 static void ib_write8(unsigned int a, unsigned int d)
@@ -693,9 +727,17 @@ static void blit_wait(void)
     }
 }
 #define BLIT_REG(a, n)  ((unsigned int)(a) < 0x00DFF076u && (unsigned int)(a) + (n) > 0x00DFF040u)
+extern volatile uint32_t g_bm25_vbr_moved;
+void bm25_vbr_store(uint32_t a, uint32_t n, uint64_t d);
+#define VBR_WATCH(a, n, d) do { \
+        if (__builtin_expect((unsigned int)(a) < 0x400u || (unsigned int)(a) - 0x00DFF01Cu < 0x50u, 0) \
+            && g_bm25_vbr_moved) \
+            bm25_vbr_store((a), (n), (d)); \
+    } while (0)
 
 static void s_write_8(unsigned int a, unsigned int d)
 {
+    VBR_WATCH(a, 1u, d);
     if (__builtin_expect(SHARE_HIT(a), 0)) {
         share_write(a, d, 1);
         return;
@@ -726,6 +768,7 @@ static void s_write_8(unsigned int a, unsigned int d)
 }
 static void s_write_16(unsigned int a, unsigned int d)
 {
+    VBR_WATCH(a, 2u, d);
     if (__builtin_expect(SHARE_HIT(a), 0)) {
         share_write(a, d, 2);
         return;
@@ -765,6 +808,7 @@ static void s_write_16(unsigned int a, unsigned int d)
 }
 static void s_write_32(unsigned int a, unsigned int d)
 {
+    VBR_WATCH(a, 4u, d);
     if (__builtin_expect(SHARE_HIT(a), 0)) {
         share_write(a, d, 4);
         return;
@@ -859,7 +903,29 @@ static uint128_t s_read_128(unsigned int a)
     return v;
 }
 
-static unsigned int x_read_8(unsigned int a) { return ib_rd_fix(a, 1u, s_read_8(a)); }
+#if BM25_PPC
+static inline unsigned int ppc_ports_fix(unsigned int a, unsigned int n, unsigned int v)
+{
+    if (__builtin_expect(0xDFF01Fu - a >= n, 1))   /* the access does not cover $DFF01F (unsigned: also a > it) */
+        return v;
+    extern struct M68KState *__m68k_state;
+    const struct M68KState *m = __m68k_state;
+    if (m && m->INTF.PPC)
+        v |= 1u << (8u * (n - 1u - (0xDFF01Fu - a)) + 3u);   /* INTREQR bit 3, PORTS */
+    return v;
+}
+#else
+#define ppc_ports_fix(a, n, v)  (v)
+#endif
+#if BM25_PPC
+#include "de25_ppcirq.h"
+int bm25_ppc_l2_open(void)
+{
+    return bm25_ppc_l2_open_for(g_ib_sh);
+}
+#endif
+#define pd_rd(a, n, v)          (v)
+static unsigned int x_read_8(unsigned int a) { return pd_rd(a, 1u, ppc_ports_fix(a, 1u, ib_rd_fix(a, 1u, s_read_8(a)))); }
 uint32_t bm25_bltpace_ns;
 static void __attribute__((noinline)) bltpace_hold(void)
 {
@@ -872,12 +938,12 @@ static void __attribute__((noinline)) bltpace_hold(void)
 }
 static unsigned int x_read_16(unsigned int a)
 {
-    const unsigned int v = ib_rd_fix(a, 2u, s_read_16(a));
+    const unsigned int v = pd_rd(a, 2u, ppc_ports_fix(a, 2u, ib_rd_fix(a, 2u, s_read_16(a))));
     if (__builtin_expect(bm25_bltpace_ns != 0u, 0) && a == 0x00DFF002u && (v & 0x4000u))
         bltpace_hold();
     return v;
 }
-static unsigned int x_read_32(unsigned int a) { return ib_rd_fix(a, 4u, s_read_32(a)); }
+static unsigned int x_read_32(unsigned int a) { return pd_rd(a, 4u, ppc_ports_fix(a, 4u, ib_rd_fix(a, 4u, s_read_32(a)))); }
 #define x_read_64   s_read_64
 #define x_read_128  s_read_128
 
@@ -908,6 +974,136 @@ unsigned int (*ps_read_32_int)(unsigned int address) = s_read_32;
 void (*ps_write_8_int)(unsigned int address, unsigned int data) = s_write_8;
 void (*ps_write_16_int)(unsigned int address, unsigned int data) = s_write_16;
 void (*ps_write_32_int)(unsigned int address, unsigned int data) = s_write_32;
+
+static uint32_t g_seam_a3d_cpu = 3u;        /* the engine knob: 3 (crossed) or 2 (own core) */
+static uint32_t g_seam_cap_kbps;            /* the cap knob, KB/s; 0 = off */
+static struct bm25_pace g_pace;
+
+/* de25_a3d_cpu3.c's start: 1 = the knob keeps the 3D engine on cpu2 */
+uint32_t bm25_seam_a3d_cpu2(void)
+{
+    return g_seam_a3d_cpu == 2u;
+}
+
+void bm25_seam_share(int on)
+{
+    if (on) {
+        g_bm25_seam_shared = 1u;
+        __asm__ volatile("dsb ish" ::: "memory");
+    } else {
+        __asm__ volatile("dsb ish" ::: "memory");
+        g_bm25_seam_shared = 0u;
+    }
+}
+
+static void __attribute__((noinline)) seam_pace(unsigned int n)
+{
+    extern struct M68KState *__m68k_state;
+    if (!bm25_seam_pace_here(bm25_on_cpu3()))
+        return;
+    uint64_t now;
+    __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(now) :: "memory");
+    const uint64_t start = bm25_pace_book(&g_pace, now, n);
+    while (!bm25_pace_due(start, now)) {
+        uint64_t isr;
+        __asm__ volatile("mrs %0, ISR_EL1" : "=r"(isr));
+        if (isr & 0x80u)
+            break;                              /* an IRQ is pending at this core */
+        const struct M68KState *m = __m68k_state;
+        if (m) {
+            uint32_t sr;
+            __asm__ volatile("umov %w0, " REG_SR_ASM : "=r"(sr));   /* the guest's SR, live in v19 (RegLock.h) */
+            if (bm25_pace_m68k_irq(m->INTF.ARM_err, m->INTF.ARM, m->INTF.PPC, m->INTF.IPL, sr))
+                break;                          /* the guest takes an interrupt after this instruction */
+        }
+        __asm__ volatile("yield; isb; mrs %0, CNTVCT_EL0" : "=r"(now) :: "memory");
+    }
+}
+
+static unsigned int p_read_8(unsigned int a)   { if (a < WIN_SIZE) seam_pace(1u);  return a_read_8(a); }
+static unsigned int p_read_16(unsigned int a)  { if (a < WIN_SIZE) seam_pace(2u);  return a_read_16(a); }
+static unsigned int p_read_32(unsigned int a)  { if (a < WIN_SIZE) seam_pace(4u);  return a_read_32(a); }
+static uint64_t     p_read_64(unsigned int a)  { if (a < WIN_SIZE) seam_pace(8u);  return a_read_64(a); }
+static uint128_t    p_read_128(unsigned int a) { if (a < WIN_SIZE) seam_pace(16u); return a_read_128(a); }
+
+#define BM25_SEAM_CAP_DEFAULT   16000u
+
+/* a decimal bootarg `token<digits>`: 1 and *v if present */
+static int bootarg_dec(const char *token, uint32_t *v)
+{
+    extern const char *bm25_bootargs(void);
+    const char *t = find_token(bm25_bootargs(), token);
+    if (!t)
+        return 0;
+    uint32_t x = 0;
+    for (const char *c = t + strlen(token); *c >= '0' && *c <= '9' && x < 100000000u; c++)
+        x = x * 10u + (uint32_t)(*c - '0');
+    *v = x;
+    return 1;
+}
+
+static int seam_knob(const char *prop, const char *arg, uint32_t *v)
+{
+    extern int bm25_bigmig_u32(const char *name, uint32_t *v);
+    const int p = bm25_bigmig_u32(prop, v);
+    const int b = bootarg_dec(arg, v);
+    return p | b;
+}
+
+#ifndef BM25_SEAM_MODE_DEFAULT
+#define BM25_SEAM_MODE_DEFAULT 2u
+#endif
+void bm25_seam_mode_init(void)
+{
+    uint32_t mode = BM25_SEAM_MODE_DEFAULT, cpu, cap;
+    if (seam_knob("seam-mode", "bm25_seam_mode=", &mode) && mode > 2u) {
+        kprintf("[DE25] seam mode %u is not one of 0, 1, 2: M%u\n", mode, BM25_SEAM_MODE_DEFAULT);
+        mode = BM25_SEAM_MODE_DEFAULT;
+    }
+    cpu = bm25_seam_preset_cpu(mode);               /* the preset ... */
+    cap = bm25_seam_preset_cap(mode, BM25_SEAM_CAP_DEFAULT);
+    (void)seam_knob("a3d-cpu", "bm25_a3d_cpu=", &cpu);
+    const int cap_named = seam_knob("chip-read-cap-kbps", "bm25_chip_read_cap=", &cap);
+    if (cpu != 2u && cpu != 3u) {                   /* ... each knob may override it */
+        kprintf("[DE25] seam mode: a3d-cpu %u is not 2 or 3: %u\n", cpu, bm25_seam_preset_cpu(mode));
+        cpu = bm25_seam_preset_cpu(mode);
+    }
+    if (cap && cap < BM25_PACE_KBPS_MIN)
+        cap = BM25_PACE_KBPS_MIN;
+    if (cap > BM25_PACE_KBPS_MAX)
+        cap = BM25_PACE_KBPS_MAX;
+    g_seam_a3d_cpu = cpu;
+    g_seam_cap_kbps = cap;
+    uint64_t frq = 0, now, tpb = 0;
+    if (cap) {
+        __asm__ volatile("mrs %0, CNTFRQ_EL0; isb; mrs %1, CNTVCT_EL0" : "=r"(frq), "=r"(now) :: "memory");
+        tpb = bm25_pace_tpb(frq, cap);
+        bm25_pace_init(&g_pace, tpb, now);
+        ps_read_8 = p_read_8;
+        ps_read_16 = p_read_16;
+        ps_read_32 = p_read_32;
+        ps_read_64 = p_read_64;
+        ps_read_128 = p_read_128;
+    }
+    const int preset = cpu == bm25_seam_preset_cpu(mode) && cap == bm25_seam_preset_cap(mode, BM25_SEAM_CAP_DEFAULT);
+#if BM25_PPC
+    const int ppc = g_bm25_ppc_mode;
+#else
+    const int ppc = 0;
+#endif
+    kprintf("[DE25] seam mode M%u%s: 3D engine %s, seam lock %s; chip-read cap ",
+            mode, preset ? "" : " with its knobs changed",
+            ppc ? "on cpu2 (cpu3 runs the PPC)" : cpu == 3u ? "on cpu3 when free (crossed)" : "on cpu2 (own core)",
+            ppc ? "on every chip cycle for the whole launch (PPC mode: the PPC reaches the seam from cpu3)"
+                : cpu == 3u ? "on every chip cycle while the engine runs on cpu3"
+                            : "only while cpu3 runs something that reaches the seam (nothing does: off)");
+    if (cap)
+        kprintf("%u KB/s (the 68k's chip-RAM reads, window and mirror, bytes-weighted: %u.%03u counter ticks a byte at "
+                "CNTFRQ %u)%s\n", cap, (uint32_t)(tpb >> 16), (uint32_t)(((tpb & 0xFFFFu) * 1000u) >> 16), (uint32_t)frq,
+                cap_named ? "" : " (M2's default)");
+    else
+        kprintf("off\n");
+}
 
 uint8_t pistorm_get_model() { return 0; }
 void force_pistorm_model(uint8_t model) { (void)model; }
@@ -1067,6 +1263,10 @@ void ps_send_reset()
         }
     }
     {
+#if BM25_PPC
+        extern void bm25_ppc_guest_reset(void);
+        bm25_ppc_guest_reset();
+#endif
         extern void bm25_a3d_guest_reset(void);
         bm25_a3d_guest_reset();
         extern void bm25_cpuram_reset(void);
@@ -1079,6 +1279,8 @@ void ps_send_reset()
         bm25_dtree_reset();
         extern void bm25_fpres_reset(void);
         bm25_fpres_reset();
+        extern void bm25_vbr_reset(void);
+        bm25_vbr_reset();
         extern void bm25_zz9000_reset(void);
         bm25_zz9000_reset();
 #ifdef BM25_OMMX2

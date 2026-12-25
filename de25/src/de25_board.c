@@ -15,7 +15,12 @@
 #include "support.h"
 #include "mmu.h"
 #include "devicetree.h"
+#include "M68k.h"
 #include "bigmig_de25.h"
+#include "de25_ppcdiag.h"
+#ifndef BM25_PPC
+#define BM25_PPC 0
+#endif
 
 #define DEV_VA                  0xffffffa000000000ULL
 
@@ -88,6 +93,12 @@ void bm25_leave(uint32_t stage)
     extern void bm25_cpu3_stop(void);
     __asm__ volatile("msr daifset, #2" ::: "memory");
     bm25_cpu3_stop();
+#if BM25_PPC
+    {   /* or the PPC's */
+        extern void bm25_ppc_stop(void);
+        bm25_ppc_stop();
+    }
+#endif
     bm25_irq_stop();
     bm25_health(stage);
     bm25_cpu_off();
@@ -170,6 +181,8 @@ static void uart_put(char c)
 static void putByte(void *data, char c)
 {
     (void)data;
+    if (c == 0)
+        return;
     if (bm25_contract_va)
         ring_put(c);
     else if (early_len < sizeof(early_buf))
@@ -243,6 +256,119 @@ int bm25_bootarg(const char *token)
     return find_token(bm25_bootargs(), token) != NULL;
 }
 
+static uint32_t bootarg_u32(const char *token, unsigned digits, uint32_t lo, uint32_t hi, uint32_t *v)
+{
+    const char *t = find_token(bm25_bootargs(), token);
+    if (!t)
+        return 0;
+    const char *c = t + strlen(token);
+    uint32_t x = 0;
+    for (unsigned i = 0; i < digits && c[i] >= '0' && c[i] <= '9'; i++)
+        x = x * 10 + (uint32_t)(c[i] - '0');
+    *v = x < lo ? lo : x > hi ? hi : x;
+    return 1;
+}
+
+static void dt_set_u32(of_node_t *n, const char *name, uint32_t v)
+{
+    dt_add_property(n, name, &v, 4);        /* prepended: dt_find_property() finds this one first */
+}
+
+static void bootargs_bridge(void)
+{
+    if (!bm25_bootargs())
+        return;
+    of_node_t *e = dt_find_node("/emu68");
+    if (!e) {
+        e = dt_make_node("emu68");
+        dt_add_node(NULL, e);
+    }
+    of_node_t *d = dt_find_node("/emu68/defaults");
+    if (!d) {
+        d = dt_make_node("defaults");
+        dt_set_u32(d, "insn-count", EMU68_M68K_INSN_DEPTH);
+        dt_set_u32(d, "ccr-scan-depth", EMU68_CCR_SCAN_DEPTH);
+        dt_set_u32(d, "branch-inline-distance", EMU68_BRANCH_INLINE_DISTANCE);
+        dt_set_u32(d, "chip-slowdown-distance", 0);
+        dt_add_node(e, d);
+    }
+    uint32_t v;
+    if (bm25_bootarg("nofpu"))
+        dt_add_property(e, "disable-fpu", NULL, 0);
+    if (bootarg_u32("ICNT=", 4, 1, 256, &v))
+        dt_set_u32(d, "insn-count", v);
+    if (bootarg_u32("CCRD=", 4, 0, 31, &v))
+        dt_set_u32(d, "ccr-scan-depth", v);
+    if (bm25_bootarg("chip_slowdown"))
+        dt_add_property(d, "chip-slowdown", NULL, 0);
+    if (bootarg_u32("cs_dist=", 4, 1, 8, &v))
+        dt_set_u32(d, "chip-slowdown-distance", v - 1);
+    if (bm25_bootarg("dbf_slowdown"))
+        dt_add_property(d, "dbf-slowdown", NULL, 0);
+    if (bm25_bootarg("blitwait"))
+        dt_add_property(d, "blitter-wait", NULL, 0);
+}
+
+#ifndef BM25_JIT_LEVERS_OFF
+#define BM25_JIT_LEVERS_OFF 0x02u
+#endif
+#define BM25_JIT_LEVERS     (127u | 0x80u)
+
+static uint32_t lever_bits(uint32_t off)
+{
+    return ((off & 1u) ? BM25_JC2F_NO_CHAIN : 0u) | ((off & 2u) ? BM25_JC2F_NO_BACKEDGE : 0u)
+         | ((off & 4u) ? BM25_JC2F_NO_FWDSKIP : 0u) | ((off & 8u) ? BM25_JC2F_NO_NZCV : 0u)
+         | ((off & 16u) ? BM25_JC2F_NO_KNOWNJMP : 0u) | ((off & 32u) ? BM25_JC2F_NO_INTFOLD : 0u)
+         | ((off & 64u) ? BM25_JC2F_NO_ENBRK : 0u)
+         | ((off & 0x80u) ? BM25_JC2F_NO_ITC : 0u);
+}
+
+static uint32_t bootarg_hex(const char *token, uint32_t *v)
+{
+    const char *t = find_token(bm25_bootargs(), token);
+    if (!t)
+        return 0;
+    uint32_t x = 0;
+    for (const char *c = t + strlen(token); ; c++) {
+        uint32_t d = (*c >= '0' && *c <= '9') ? (uint32_t)(*c - '0') : (*c >= 'a' && *c <= 'f') ? (uint32_t)(*c - 'a' + 10)
+                   : (*c >= 'A' && *c <= 'F') ? (uint32_t)(*c - 'A' + 10) : 16u;
+        if (d > 15u)
+            break;
+        x = (x << 4) | d;
+    }
+    *v = x;
+    return 1;
+}
+
+static void jit_levers(struct M68KState *ctx)
+{
+    uint32_t off = BM25_JIT_LEVERS_OFF, v;
+    if (bm25_bigmig_u32("jit-levers-off", &v)) off |= v;
+    if (bm25_bigmig_u32("jit-levers-on", &v))  off &= ~v;
+    if (bootarg_hex("bm25_jit_off=", &v))      off |= v;
+    if (bootarg_hex("bm25_jit_on=", &v))       off &= ~v;
+    off &= BM25_JIT_LEVERS;
+    ctx->JIT_CONTROL2 = (ctx->JIT_CONTROL2 & ~lever_bits(BM25_JIT_LEVERS)) | lever_bits(off);
+    kprintf("[DE25] JIT levers: exit chaining %s, back-edges %s, forward skips %s, branch on NZCV %s, known jumps %s, "
+            "intena fold %s, enable break %s, indirect cache %s (off mask %x, image default %x)\n",
+            (off & 1u) ? "OFF" : "on", (off & 2u) ? "OFF" : "on", (off & 4u) ? "OFF" : "on", (off & 8u) ? "OFF" : "on",
+            (off & 16u) ? "OFF" : "on", (off & 32u) ? "OFF" : "on", (off & 64u) ? "OFF" : "on", (off & 0x80u) ? "OFF" : "on", off,
+            (uint32_t)BM25_JIT_LEVERS_OFF);
+}
+
+void bm25_start_context(struct M68KState *ctx)
+{
+    if (bm25_bootarg("enable_cache"))
+        ctx->CACR = BE32(0x80008000);
+    jit_levers(ctx);
+#if BM25_PPC
+    {
+        extern void bm25_ppc_start(void);
+        bm25_ppc_start();
+    }
+#endif
+}
+
 int bm25_bigmighd_z3_write(uint32_t far, uint64_t value, int size);
 int bm25_bigmighd_z3_read(uint32_t far, uint64_t *value, int size);
 int bm25_zz9000_z3_write(uint32_t far, uint64_t value, int size);
@@ -250,7 +376,9 @@ int bm25_zz9000_z3_read(uint32_t far, uint64_t *value, int size);
 
 int bm25_z3_write(uint32_t far, uint64_t value, int size)
 {
-    return bm25_bigmighd_z3_write(far, value, size) || bm25_zz9000_z3_write(far, value, size);
+    extern int bm25_vbr_z3_write(uint32_t far, uint64_t value, int size);
+    return bm25_bigmighd_z3_write(far, value, size) || bm25_zz9000_z3_write(far, value, size)
+        || bm25_vbr_z3_write(far, value, size);
 }
 
 int bm25_z3_read(uint32_t far, uint64_t *value, int size)
@@ -353,6 +481,19 @@ void platform_post_init()
 #endif
     }
 
+    {
+        extern void mmu_unmap(uintptr_t virt, uintptr_t length);   /* a64/src/aarch64/mmu.c (not in mmu.h) */
+        of_property_t *vc4 = dt_find_property(dt_find_node("/emu68"), "vc4-mem");
+        uint32_t *reg = vc4 && vc4->op_length >= 8 ? (uint32_t *)vc4->op_value : NULL;
+        if (reg && reg[0] == 0 && reg[1] != 0) {
+            uint32_t len = reg[1];
+            mmu_unmap(0, len);
+            reg[1] = 0;
+            kprintf("[DE25] upstream's vc4-mem window (no base on this board) unmapped from the m68k space: $0-$%x\n",
+                    len - 1);
+        }
+    }
+
     uint32_t rom_size = bm25_launch_word(BM25_L_ROM_SIZE);
     if (bm25_bigmig_prop("stage-rom", &pa, &size) && rom_size) {
         mmu_map(pa, 0xf80000, 0x80000, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
@@ -378,6 +519,11 @@ void platform_post_init()
     {
         extern void bm25_zz9000_init(void);
         bm25_zz9000_init();
+    }
+
+    {
+        extern void bm25_seam_mode_init(void);
+        bm25_seam_mode_init();
     }
 
     {
@@ -412,7 +558,12 @@ void platform_post_init()
     /* devicetree.resource's board (de25_dtree.c): only when the OSD asked for it. */
     {
         extern void bm25_dtree_init(int on);
+#if BM25_PPC
+        extern int bm25_ppc_mode(void);
+        bm25_dtree_init(bm25_bootarg("bm25_dtree") || bm25_ppc_mode());
+#else
         bm25_dtree_init(bm25_bootarg("bm25_dtree"));
+#endif
     }
 
     {
@@ -424,6 +575,11 @@ void platform_post_init()
     {
         extern void bm25_fpres_init(int on);
         bm25_fpres_init(bm25_bootarg("bm25_fpres"));
+    }
+
+    {
+        extern void bm25_vbr_init(int bootarg_fast, int bootarg_chip);
+        bm25_vbr_init(bm25_bootarg("bm25_vbrfast"), bm25_bootarg("bm25_vbrchip"));
     }
 
     {
@@ -476,10 +632,16 @@ void init_display(struct Size dimensions, void **fb, uint32_t *p)
     (void)dimensions; (void)fb; (void)p;
 }
 
+#ifdef EMU68_ENABLE_DISASM
 void __real_disasm_print_arm_only(uint32_t *arm_addr);
+#endif
 void __wrap_disasm_print_arm_only(uint32_t *arm_addr)
 {
+#ifdef EMU68_ENABLE_DISASM
     __real_disasm_print_arm_only(arm_addr);
+#else
+    (void)arm_addr;
+#endif
     uint64_t esr, far, elr;
     __asm__ volatile("mrs %0, ESR_EL1; mrs %1, FAR_EL1; mrs %2, ELR_EL1" : "=r"(esr), "=r"(far), "=r"(elr));
     bm25_park(BM25_PK_SYNC_EXC, (uint32_t)esr, (uint32_t)far, (uint32_t)(far >> 32), (uint32_t)(elr >> 32));
@@ -493,6 +655,15 @@ of_node_t *__wrap_dt_parse(void *ptr)
     early[BM25_H_HEALTH / 4] = BM25_HS_ENTERED;
 
     of_node_t *root = __real_dt_parse(ptr);
+
+    if (root)
+        bootargs_bridge();
+#if BM25_PPC
+    if (root) {
+        extern void bm25_ppc_bridge(void);
+        bm25_ppc_bridge();
+    }
+#endif
 
     if (root && dt_find_node("/bigmig"))
         early[BM25_H_HEALTH / 4] = BM25_HS_DT_OK;

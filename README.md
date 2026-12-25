@@ -13,7 +13,7 @@ allocator, its FPU and its board model. Emu68-A964 is a fork of it, made at upst
 `b100dbd`, and it keeps Emu68's structure, names and licence. Thank you, Michal.
 
 The root of the tree is the ARMv7 firmware. Emu68 itself, with its AArch64 translator and targets,
-is carried under [`a64/`](a64/) (upstream master `0ba3a89`, v1.1.0-beta.1) with a few fixes, which
+is carried under [`a64/`](a64/) (upstream branch `1_1_wip` at `47d02f4`, v1.1.0-beta.2) with a few fixes, which
 will go back to upstream, and the hooks the DE25-Nano build attaches to. Both translators live in
 one repository.
 
