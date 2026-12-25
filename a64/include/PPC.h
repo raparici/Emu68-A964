@@ -554,6 +554,7 @@ int fsubsx(PPCTranslatorContext *tc, uint32_t opcode);
 int fmulsx(PPCTranslatorContext *tc, uint32_t opcode);
 int fdivsx(PPCTranslatorContext *tc, uint32_t opcode);
 int fsqrtsx(PPCTranslatorContext *tc, uint32_t opcode);
+int fresx(PPCTranslatorContext *tc, uint32_t opcode);
 int fmaddsx(PPCTranslatorContext *tc, uint32_t opcode);
 int fmsubsx(PPCTranslatorContext *tc, uint32_t opcode);
 int fnmaddsx(PPCTranslatorContext *tc, uint32_t opcode);

@@ -357,6 +357,72 @@ int fsqrtsx(PPCTranslatorContext *tc, uint32_t opcode)
     });
 }
 
+static int estimate(PPCTranslatorContext *tc, Opcode opcode, bool rsqrt)
+{
+    /* Sanity check, frA and frC are reserved */
+    if (opcode.illegal(0x001f07c0)) return -1;
+
+    uint8_t rd = opcode.u8(6, 10);
+    uint8_t rb = opcode.u8(16, 20);
+    uint8_t rc = opcode.u8(31, 31);
+
+    FPR reg_rb = tc->mapFPRForRead(rb);
+    FPR reg_rd = tc->mapFPRForWrite(rd);
+    FPR one = FPR::allocate();
+
+    if (rsqrt) {
+        tc->emit({
+            fsqrtd(reg_rd, reg_rb),
+            fmov_1(one),
+            fdivd(reg_rd, one, reg_rd)
+        });
+    }
+    else {
+        FPR q = FPR::allocate();
+        FPR res = FPR::allocate();
+        FPR mag = FPR::allocate();
+        GPR bits = GPR::allocate();
+
+        tc->emit({
+            fmov_1(one),
+            fdivd(q, one, reg_rb),
+            fnmsubd(res, q, reg_rb, one),
+            fabsd(mag, res),
+            fcmpd(mag, one),
+            b_cc(A64_CC_CS, 8),                     // |res| >= 1 or NaN: q is 0, Inf or NaN, nothing to do
+            fcmpzd(res),
+            b_cc(A64_CC_EQ, 6),                     // exact
+            fmov_to_reg(bits, q),
+            b_cc(A64_CC_LE, 2),
+            sub64_immed(bits, bits, 1),             // |q| above |1/frB|: truncate it
+            orr64_immed(bits, bits, 1, 0, 1),       // inexact: round to odd
+            fmov_from_reg(q, bits),
+            fcvtsd(reg_rd, q),
+            fcvtds(reg_rd, reg_rd)
+        });
+    }
+
+    if (rc) {
+        GPR reg_fpscr = tc->mapGPRForRead(FPSCRn);
+        GPR reg_cr = tc->mapGPRForReadAndWrite(CRn);
+        GPR tmp = GPR::allocate();
+
+        tc->emit({
+            lsr(tmp, reg_fpscr, 28),
+            bfi(reg_cr, tmp, 24, 4)
+        });
+    }
+
+    tc->advancePC(4);
+
+    return 1;
+}
+
+int fresx(PPCTranslatorContext *tc, uint32_t opcode)
+{
+    return estimate(tc, opcode, false);
+}
+
 int fctiwx(PPCTranslatorContext *tc, uint32_t opcode)
 {
     return unary(tc, opcode, 0x001f0000, "fctiw", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
