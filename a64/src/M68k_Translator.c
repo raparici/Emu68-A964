@@ -144,6 +144,13 @@ void EMIT_ResetOffsetPC(struct TranslatorContext *)
     _pc_rel = 0;
 }
 
+/* Set the pending PC offset: the code translated next runs with REG_PC + offset = its m68k PC */
+void EMIT_SetOffsetPC(struct TranslatorContext *ctx, int32_t offset)
+{
+    (void)ctx;
+    _pc_rel = offset;
+}
+
 uint32_t EMIT_lineA(struct TranslatorContext *ctx)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr++);
@@ -478,6 +485,83 @@ uint32_t M68K_GetLoopEntryInsn(struct TranslatorContext *ctx, uint16_t *target)
     return 0;
 }
 
+static uint16_t *join_target;
+static uint32_t *join_branch;
+static uint32_t join_branch_type;
+static uint16_t *join_from;                 /* the first skipped instruction */
+
+/* The conditional jump at branch (of type FIXUP_BCC or FIXUP_TBZ) goes to target, a join point ahead */
+void M68K_RequestJoin(struct TranslatorContext *ctx, uint16_t *target, uint32_t *branch, uint32_t type)
+{
+    (void)ctx;
+
+    join_target = target;
+    join_from = ctx->tc_M68kCodePtr;
+    join_branch = branch;
+    join_branch_type = type;
+}
+
+/* Is a join point pending? (Only one at a time) */
+int M68K_JoinPending(struct TranslatorContext *ctx)
+{
+    (void)ctx;
+
+    return join_target != NULL;
+}
+
+static void M68K_PatchJoinBranch(uint32_t *to);
+
+static void M68K_MakeJoin(struct TranslatorContext *ctx)
+{
+    EMIT_FlushPC(ctx);
+    RA_FlushFPURegs(ctx);
+    RA_FlushM68kRegs(ctx);
+    RA_FlushCC(ctx);
+    RA_FlushFPCR(ctx);
+    RA_FlushFPSR(ctx);
+    RA_FlushCTX(ctx);
+
+    host_flags = 0;
+
+    /* The jumping path enters after the stores above */
+    M68K_PatchJoinBranch(ctx->tc_CodePtr);
+
+    join_target = NULL;
+    join_branch = NULL;
+}
+
+static void M68K_AbandonJoin(struct TranslatorContext *ctx)
+{
+    kprintf("[JIT] Join point %p not reached (translation at %p): the branch returns to the dispatcher\n",
+        (void *)join_target, (void *)ctx->tc_M68kCodePtr);
+
+    EMIT(ctx, b(2));
+    M68K_PatchJoinBranch(ctx->tc_CodePtr);
+    EMIT(ctx, bx_lr());
+
+    join_target = NULL;
+    join_branch = NULL;
+}
+
+static void M68K_PatchJoinBranch(uint32_t *to)
+{
+    int32_t distance = to - join_branch;
+    uint32_t op = I32(*join_branch);
+
+    if (join_branch_type == FIXUP_TBZ)
+    {
+        op &= ~(0x3fff << 5);
+        op |= (distance & 0x3fff) << 5;
+    }
+    else
+    {
+        op &= ~(0x7ffff << 5);
+        op |= (distance & 0x7ffff) << 5;
+    }
+
+    *join_branch = I32(op);
+}
+
 static int M68K_MayMoveOverlay(uint16_t *insn, uint32_t count)
 {
     while (count--)
@@ -592,6 +676,7 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
 
     loop_entry_count = 0;
     loop_entry_request = NULL;
+    join_target = NULL;
 
     if (debug) {
         uint32_t hash_calc = (hash >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
@@ -654,6 +739,14 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
                     break;
                 }
             }
+        }
+
+        if (join_target != NULL)
+        {
+            if (join_target == ctx->tc_M68kCodePtr)
+                M68K_MakeJoin(ctx);
+            else if (ctx->tc_M68kCodePtr > join_target || ctx->tc_M68kCodePtr < join_from)
+                M68K_AbandonJoin(ctx);
         }
 
         /* The translation goes on at the target of a backward branch: make it a loop entry */
@@ -828,6 +921,15 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
 
             if (soft_break) break;
         }
+    }
+
+    /* The unit ends at the target of a short forward branch: the join point is here */
+    if (join_target != NULL)
+    {
+        if (join_target == ctx->tc_M68kCodePtr)
+            M68K_MakeJoin(ctx);
+        else
+            M68K_AbandonJoin(ctx);
     }
 
     /* Translation was cut short by the scratch reserve? Let the caller grow the buffer for next time */
