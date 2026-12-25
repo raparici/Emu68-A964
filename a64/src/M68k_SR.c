@@ -890,6 +890,73 @@ static SR_Check SRCheck[16] = {
 
 extern struct M68KState *__m68k_state;
 
+
+uint8_t M68K_FlagsDeadAfterBranch(uint16_t *insn_stream, uint8_t mask)
+{
+    uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)insn_stream);
+    uint32_t max_scan_depth = (__m68k_state->JIT_CONTROL2 >> JC2B_CCR_SCAN_DEPTH) & JC2_CCR_SCAN_MASK;
+    uint16_t *path[2];
+    uint8_t dead = mask;
+
+    if ((opcode & 0xf0f8) == 0x50c8)
+    {
+        /* DBcc: the next instruction, or the 16-bit displacement */
+        path[0] = insn_stream + 2;
+        path[1] = insn_stream + 1 + ((int16_t)cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]) >> 1);
+    }
+    else if ((opcode & 0xf000) == 0x6000)
+    {
+        int32_t branch_offset = (int8_t)(opcode & 0xff);
+        uint32_t length = 1;
+
+        if ((opcode & 0xff) == 0) {
+            branch_offset = (int16_t)cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+            length = 2;
+        } else if ((opcode & 0xff) == 0xff) {
+            uint16_t lo16, hi16;
+            hi16 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+            lo16 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[2]);
+            branch_offset = (int32_t)(lo16 | ((uint32_t)hi16 << 16));
+            length = 3;
+        }
+
+        path[0] = insn_stream + length;
+        path[1] = insn_stream + 1 + (branch_offset >> 1);
+    }
+    else
+        return 0;
+
+    for (int i=0; i < 2; i++)
+    {
+        uint16_t *p = path[i];
+        uint8_t undecided = mask;
+        uint8_t dead_here = 0;
+
+        for (uint32_t depth = 0; undecided && depth < max_scan_depth; depth++)
+        {
+            if (M68K_IsBranch(p))
+                break;
+
+            uint16_t op = cache_read_16(ICACHE, (uint32_t)(uintptr_t)p);
+            uint32_t flags = SRCheck[op >> 12](op);
+            uint8_t sets = flags & 0x1f;
+            uint8_t needs = (flags >> 16) & 0x1f;
+
+            /* Read before set: live */
+            undecided &= ~needs;
+
+            /* Set before read: dead */
+            dead_here |= undecided & sets;
+            undecided &= ~sets;
+
+            p += M68K_GetINSNLength(p);
+        }
+
+        dead &= dead_here;
+    }
+
+    return dead;
+}
 /* Get the mask of status flags changed by the instruction specified by the opcode */
 uint8_t M68K_GetSRMask(uint16_t *insn_stream)
 {

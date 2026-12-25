@@ -1998,6 +1998,7 @@ uint32_t EMIT_BTST(struct TranslatorContext *ctx, uint16_t opcode)
     }
 
     host_flags = SR_Z;
+    update_mask &= ~M68K_HostOnlyFlags(host_flags);     /* Z for the next branch only: NZCV, not the CC register */
 
     RA_FreeARMRegister(ctx, bit_number);
     RA_FreeARMRegister(ctx, bit_mask);
@@ -2131,6 +2132,7 @@ uint32_t EMIT_BCHG(struct TranslatorContext *ctx, uint16_t opcode)
         uint8_t cc = RA_ModifyCC(ctx);
 
         host_flags = SR_Z;
+        update_mask &= ~M68K_HostOnlyFlags(host_flags);     /* Z for the next branch only: NZCV, not the CC register */
 
         if (update_mask & SR_Z)
         {
@@ -2254,6 +2256,7 @@ uint32_t EMIT_BCLR(struct TranslatorContext *ctx, uint16_t opcode)
         uint8_t cc = RA_ModifyCC(ctx);
 
         host_flags = SR_Z;
+        update_mask &= ~M68K_HostOnlyFlags(host_flags);     /* Z for the next branch only: NZCV, not the CC register */
 
         if (update_mask & SR_Z)
         {
@@ -2509,6 +2512,7 @@ uint32_t EMIT_BSET(struct TranslatorContext *ctx, uint16_t opcode)
         uint8_t cc = RA_ModifyCC(ctx);
 
         host_flags = SR_Z;
+        update_mask &= ~M68K_HostOnlyFlags(host_flags);     /* Z for the next branch only: NZCV, not the CC register */
 
         if (update_mask & SR_Z)
         {

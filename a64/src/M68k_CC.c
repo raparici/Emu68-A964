@@ -12,10 +12,26 @@
 #include "M68k.h"
 #include "RegisterAllocator.h"
 
+int EMIT_ConditionOnHostFlags(uint8_t m68k_condition)
+{
+    switch (m68k_condition)
+    {
+        case M_CC_EQ: case M_CC_NE: return (host_flags & SR_Z) != 0;
+        case M_CC_CS: case M_CC_CC: return (host_flags & SR_C) != 0;
+        case M_CC_MI: case M_CC_PL: return (host_flags & SR_N) != 0;
+        case M_CC_VS: case M_CC_VC: return (host_flags & SR_V) != 0;
+        case M_CC_GE: case M_CC_LT: return (host_flags & SR_NV) == SR_NV;
+        case M_CC_GT: case M_CC_LE: return (host_flags & SR_NZV) == SR_NZV;
+    }
+
+    return 0;
+}
+
 void EMIT_JumpOnCondition(struct TranslatorContext *ctx, uint8_t m68k_condition, uint32_t distance, uint32_t *jump_type)
 {
 	uint8_t cond_tmp = 0xff;
-	uint8_t cc = RA_GetCC(ctx);
+	/* The CC register is not needed when the branch tests NZCV */
+	uint8_t cc = EMIT_ConditionOnHostFlags(m68k_condition) ? 0xff : RA_GetCC(ctx);
 
     switch (m68k_condition)
     {
