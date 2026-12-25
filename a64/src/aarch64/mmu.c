@@ -41,7 +41,9 @@
 static const uintptr_t PHYS_VIRT_OFFSET = 0xffffff9000000000;
 
 /* Number of 4K pages in the MMU pool */
+#ifndef MMU_POOL_SIZE
 #define MMU_POOL_SIZE 2048
+#endif
 
 struct mmu_page
 {
