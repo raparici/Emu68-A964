@@ -1856,6 +1856,7 @@ static uint32_t *EMIT_PULSE(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr,
 #endif
 }
 
+extern uint32_t *EMIT_RTE_KeepPC(uint32_t *ptr);
 static uint32_t *EMIT_RTE(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr, uint16_t *insn_consumed)
 {
     (void)insn_consumed;
@@ -1943,7 +1944,7 @@ static uint32_t *EMIT_RTE(uint32_t *ptr, uint16_t opcode, uint16_t **m68k_ptr, u
     (void)opcode; (void)m68k_ptr;
     RA_MapM68kRegister(&ptr, 15);
     RA_SetDirtyM68kRegister(&ptr, 15);
-    ptr = EMIT_ResetOffsetPC(ptr);
+    ptr = EMIT_RTE_KeepPC(ptr);
     *ptr++ = movw_immed_u16(REG_PC, 0xFFFE);
     *ptr++ = movt_immed_u16(REG_PC, 0xFFFF);
     *ptr++ = 0;

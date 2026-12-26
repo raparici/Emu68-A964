@@ -88,6 +88,11 @@ void M68K_DropUnitAt(uint16_t *pc);
 
 #define GMMU_FW_FLOOR_SEC  0xD00u
 #define GMMU_FW_FLOOR_VA   (GMMU_FW_FLOOR_SEC << 20)
+#define GMMU_HOLE_NSEC     0x100u
+#define GMMU_HOLE_SEC      0xE00u
+#define GMMU_TOP_SEC       0xFFFu
+#define GMMU_TOP_FREE(la)  ((la) >= 0xFFFF8000u)
+static inline int gmmu_fw_sec(uint32_t s) { return s >= GMMU_FW_FLOOR_SEC && s - GMMU_HOLE_SEC >= GMMU_HOLE_NSEC; }
 
 void gmmu_reserve(uint32_t va, uint32_t mb);
 void gmmu_boot_changed(void);
@@ -115,4 +120,9 @@ uint32_t gmmu_xl_space(void);                    /* the translator: the ASID of 
 #define GMMU_SPACE_SUPER() do { } while (0)
 #define GMMU_ACTIVE()      0
 #endif /* EMU68_GUEST_MMU */
+#ifdef DE10NANO
+#define B192_LATE __attribute__((section(".b192_late_text"), noinline, noclone, optimize("Os")))
+#else
+#define B192_LATE __attribute__((noinline, noclone))
+#endif
 #endif /* _GUEST_MMU_H */

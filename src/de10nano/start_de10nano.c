@@ -751,6 +751,7 @@ extern int CpuModel;
 #else
 #define RTE_MODEL_IS_020 1
 #endif
+extern void m68k_do_format_error(const char *msg, struct M68KState *m68k, uint32_t fmtword, uint32_t sp);   /* M68k_Exception.c */
 void m68k_do_rte(struct M68KState *m68k)
 {
     uint32_t sp = BE32(m68k->A[7].u32);
@@ -771,13 +772,13 @@ void m68k_do_rte(struct M68KState *m68k)
             case 4:  sp += 16; break;
 #ifdef EMU68_CPU040
             case 7:
-                if (CPUMODEL_HAS_040_REGS(CpuModel)) { sp += 60; break; }
-                /* fallthrough to the loud refuse when presenting an 020 */
+                if (CPUMODEL_IS_040(CpuModel)) { sp += 60; break; }
+                /* fallthrough */
 #endif
             default:
-                kprintf("[JIT:RTE] *** UNKNOWN exception frame format %d (word %04x) at SSP %08x "
-                        "— refusing to pop ***\n", fmtword >> 12, fmtword, sp);
-                m68k->PC = 0;                          /* stops start_emu, beacon-visible  */
+                m68k_do_format_error("[JIT:RTE] *** UNKNOWN exception frame format %d (word %04x) at SSP %08x "
+                        "— refusing to pop ***\n", m68k, fmtword, sp);
+                asm volatile("nop\n\tnop");           /* this function keeps its size: what follows keeps its address */
                 return;
         }
     }

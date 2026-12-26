@@ -303,3 +303,31 @@ void m68k_do_trace(struct M68KState *m68k, uint32_t traced_pc)
     m68k->SR = BE16((uint16_t)((sr | SR_S) & ~(SR_T0 | SR_T1)));
     m68k->PC = BE32(handler);
 }
+
+#ifndef __aarch64__
+B192_LATE uint32_t *EMIT_RTE_KeepPC(uint32_t *ptr)
+{
+    ptr = EMIT_FlushPC(ptr);
+    uint8_t ctx = RA_GetCTX(&ptr);
+    *ptr++ = str_offset(ctx, REG_PC, __builtin_offsetof(struct M68KState, MOVE2SR_VAL));
+    return ptr;
+}
+B192_LATE void m68k_do_format_error(const char *msg, struct M68KState *m68k, uint32_t fmtword, uint32_t sp)
+{
+    GMMU_SPACE_SUPER();
+    const uint32_t handler = trace_rd32(BE32(m68k->VBR) + VECTOR_FORMAT_ERROR);
+    const uint16_t sr = BE16(m68k->SR);
+    if (handler == 0u) kprintf(msg, fmtword >> 12, fmtword, sp);
+    else {
+        trace_wr16(sp - 2u, VECTOR_FORMAT_ERROR);
+        trace_wr32(sp - 6u, m68k->MOVE2SR_VAL);
+        trace_wr16(sp - 8u, sr);
+        m68k->A[7].u32 = BE32(sp - 8u);
+        m68k->SR = BE16((uint16_t)((sr | SR_S) & ~(SR_T0 | SR_T1)));
+        m68k->EXC_TAKEN = 1;
+        m68k->PC = BE32(handler);
+        return;
+    }
+    m68k->PC = 0;
+}
+#endif

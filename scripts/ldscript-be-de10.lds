@@ -103,6 +103,7 @@ SECTIONS
         *(.gmmu_late_text) *(.gmmu_late_rodata)
         *(.w28_cold_text)
         *(.lwpost_text)
+        *(.b192_late_text)
     }
     ASSERT((DEFINED(seam_lw_write) && !DEFINED(jit_fs_now)) ? ALIGN(seam_lw_write, 0x4000) == ALIGN(ADDR(.a3d_late) + SIZEOF(.a3d_late), 0x4000) : 1, "fw 0.9.392.3: .lwpost_text crossed the MMU table's 16 KB boundary -- .mmu and .bss would move")
 

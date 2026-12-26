@@ -559,7 +559,7 @@ static inline int gmmu_va_unmapped(uintptr_t va)
 }
 static int gmmu_range_unmapped(uintptr_t addr, uintptr_t top)
 {
-        if (!g_gmmu_active || addr >= GMMU_FW_FLOOR_VA) return 0;
+        if (!g_gmmu_active || (uint32_t)addr - GMMU_FW_FLOOR_VA < 0x10000000u) return 0;
         for (uintptr_t a = addr & ~(uintptr_t)4095; a < top; a += 4096)
                 if (gmmu_va_unmapped(a)) return 1;
         return 0;
@@ -628,7 +628,7 @@ void arm_dcache_invalidate_guest(uintptr_t addr, uint32_t length)
         arm_dcache_invalidate(addr, length);
 }
 #ifdef GMMU_ROOM
-GMMU_ROOM(gmmu_room_cm, 9)
+GMMU_ROOM(gmmu_room_cm, 13)
 uint32_t gmmu_room_cm_word;
 #endif
 #endif

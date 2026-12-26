@@ -659,6 +659,7 @@ extern int CpuModel;
 #else
 #define RTE_MODEL_IS_020 1
 #endif
+extern void m68k_do_format_error(const char *msg, struct M68KState *m68k, uint32_t fmtword, uint32_t sp);   /* M68k_Exception.c */
 void m68k_do_rte(struct M68KState *m68k)
 {
     uint32_t sp = BE32(m68k->A[7].u32);
@@ -679,14 +680,13 @@ void m68k_do_rte(struct M68KState *m68k)
                      sp += 12; break;
             case 4:  sp += 16; break;
 #ifdef EMU68_CPU040
-            case 7:     /* under the 020 presentation a $7 frame is refused (the default below) */
-                if (CPUMODEL_HAS_040_REGS(CpuModel)) { sp += 60; break; }
+            case 7:     /* the 68040's: a format error under the 020 and 060 presentations (the default below) */
+                if (CPUMODEL_IS_040(CpuModel)) { sp += 60; break; }
                 __attribute__((fallthrough));
 #endif
             default:
-                kprintf("[JIT:RTE] *** UNKNOWN exception frame format %d (word %04x) at SSP %08x "
-                        "-- refusing to pop ***\n", fmtword >> 12, fmtword, sp);
-                m68k->PC = 0;
+                m68k_do_format_error("[JIT:RTE] *** UNKNOWN exception frame format %d (word %04x) at SSP %08x "
+                        "-- refusing to pop ***\n", m68k, fmtword, sp);
                 return;
         }
     }
