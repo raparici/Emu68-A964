@@ -371,7 +371,12 @@ void boot(uintptr_t dummy, uintptr_t arch, uintptr_t atags, uintptr_t dummy2)
         extern void gmmu_reserve(uint32_t va, uint32_t mb);
         gmmu_reserve(JITPOOL_DDR_BASE, JITPOOL_SIZE_MB);
         gmmu_reserve(0x28500000u, 3u);
-        gmmu_reserve(0x29800000u, 1u);
+        gmmu_reserve(0x29800000u, 8u);
+#ifdef EMU68_A3D
+        _Static_assert(A3D_MGLC_ARENA_DDR_BASE >= 0x29800000u
+                       && A3D_MGLC_ARENA_DDR_BASE + (A3D_MGLC_ARENA_SECTIONS << 20) <= 0x2A000000u,
+                       "MiniGL's GL arena must lie in the reserved run (guest_mmu.h gmmu_reserve)");
+#endif
     }
 #endif
 #if !defined(CHIPSET_AXI)
