@@ -9,10 +9,12 @@
 #undef PS_PROTOCOL_IMPL
 
 #include <stdint.h>
-
+#include <emu68/stats.h>
+#include "globals.h"
 #include "config.h"
 #include "support.h"
 #include "tlsf.h"
+#include "libdeflate.h"
 #include "ps_protocol.h"
 #include "M68k.h"
 #include "cache.h"
@@ -2024,10 +2026,67 @@ void pi_reset()
         ;
 }
 
-void ps_pulse_reset()
-{
-    ignore_reset = 1;
+/*
+    Stealth mode on the PiStorm32-lite: with the PS32 firmware the A1200 does not start its own Kickstart
+    (the screen stays black). With the open PS32-lite gateware (github.com/PiStorm/pistorm32-lite-gateware
+    fa94949, MIT licence, see firmware/pistorm/firmware_ps32_stealth.LICENSE.txt) the A1200 boots its
+    own Kickstart and holding the reset for 3 s still brings Emu68 back. Reset the FPGA and load that
+    firmware when entering stealth mode. If the decompression fails, nothing is changed.
+*/
+#include "firmware_ps32_stealth.bin.gz.h"
 
+static void ps32_load_stealth_firmware()
+{
+    const size_t max_size = 1024 * 1024;
+    struct libdeflate_decompressor *decomp = libdeflate_alloc_decompressor();
+    if (decomp == NULL)
+    {
+        kprintf("[PS] Stealth firmware: no decompressor\n");
+        return;
+    }
+
+    void *out_buffer = tlsf_malloc(tlsf, max_size);
+    if (out_buffer == NULL)
+    {
+        libdeflate_free_decompressor(decomp);
+        kprintf("[PS] Stealth firmware: no memory\n");
+        return;
+    }
+
+    size_t in_size = 0;
+    size_t out_size = 0;
+    enum libdeflate_result result = libdeflate_gzip_decompress_ex(decomp, firmware_ps32_stealth_bin_gz,
+        firmware_ps32_stealth_bin_gz_len, out_buffer, max_size, &in_size, &out_size);
+    libdeflate_free_decompressor(decomp);
+
+    if (result != LIBDEFLATE_SUCCESS)
+    {
+        tlsf_free(tlsf, out_buffer);
+        kprintf("[PS] Stealth firmware: decompression failed (%d)\n", result);
+        return;
+    }
+
+    kprintf("[PS] Loading stealth firmware (%d bytes)\n", (int)out_size);
+
+    /* Same sequence as the boot-time load in start.c: program, then set the GPIOs up for the protocol again */
+    ps_efinix_setup(PISTORM_MODEL_32);
+    ps_efinix_load(out_buffer, out_size);
+    ps_setup_protocol();
+
+    tlsf_free(tlsf, out_buffer);
+
+    /* Short pause before GPIO4 (keyboard reset) is sampled again: a margin, not a measured requirement */
+    usleep(10000);
+
+    kprintf("[PS] Stealth firmware loaded\n");
+}
+
+extern void PPC_PauseForReset(void);
+extern void PPC_ResumeAfterReset(void);
+extern int PPC_IsRunning(void);
+
+static void pulse_reset()
+{
     if (pistorm_model == PISTORM_MODEL_16) {
         kprintf("[PS] Set DTACK delay\n");
         ps_set_control(23 << 8);
@@ -2074,6 +2133,9 @@ void ps_pulse_reset()
             platform_report_stealth();
 
             kprintf("[PS] Entering STEALTH mode\n");
+
+            if (pistorm_model == PISTORM_MODEL_32)
+                ps32_load_stealth_firmware();
 
             /* Wait first until RESET is released*/
             while ((GPIO->GPLEV0 & LE32(1 << PIN_KBRESET)) == 0) asm volatile("wfe");
@@ -2147,8 +2209,110 @@ void ps_pulse_reset()
     overlay = 1;
     board = &__boards_start;
     board_idx = 0;
+}
+
+void ps_pulse_reset()
+{
+    ignore_reset = 1;
+
+    PPC_PauseForReset();
+    pulse_reset();
+    PPC_ResumeAfterReset();
 
     ignore_reset = 0;
+}
+
+/* Reset the FPGA and load its firmware again, in case its state machine is stuck */
+static void reload_firmware()
+{
+    extern void flush_async_log();
+    extern int fast_serial;
+
+    if (firmware_file == NULL || firmware_size == 0)
+        return;
+
+    kprintf("[PS] Reloading FPGA firmware\n");
+
+    /* The serial port shares a pin with the programming interface */
+    flush_async_log();
+    usleep(200);
+
+    ps_efinix_setup(pistorm_model);
+    ps_efinix_load(firmware_file, firmware_size);
+    ps_setup_protocol();
+
+    if (fast_serial)
+        fastSerial_init();
+}
+
+/* Wait until the reset line was released for 50 ms, but not longer than 5 s */
+static void wait_reset_released()
+{
+    const uint64_t start = get_microseconds();
+    uint64_t released = start;
+    uint64_t now;
+
+    do {
+        now = get_microseconds();
+        if ((GPIO->GPLEV0 & LE32(1 << PIN_KBRESET)) == 0)
+            released = now;
+    } while (now - released < 50000 && now - start < 5000000);
+}
+
+/*
+    Reset caused by the Amiga, called from the main loop once the housekeeper has seen it. Resets everything but the
+    ARM side: PPC, peripherals, FPGA, Amiga and finally the m68k.
+*/
+void ps_handle_kbreset(struct M68KState *ctx)
+{
+    extern void M68K_ResetCPU(struct M68KState *ctx);
+
+    /* Tells the housekeeper that the request was accepted */
+    ignore_reset = 1;
+    housekeeper_enabled = 0;
+    ctx->INTF.RESET = 0;
+
+    kprintf("[PS] Amiga reset, restarting m68k and PPC\n");
+
+    PPC_PauseForReset();
+
+    /* PPC stuck, most likely in a bus access. Its core cannot be stopped */
+    if (PPC_IsRunning())
+        pi_reset();
+
+    if (gic_available())
+        gic_local_disable();
+
+    reset_hardware();
+    reload_firmware();
+    pulse_reset();
+    wait_reset_released();
+
+    M68K_ResetCPU(ctx);
+
+    PPC_ResumeAfterReset();
+
+    ignore_reset = 0;
+    housekeeper_enabled = 1;
+}
+
+/* Ask the m68k core for a reset. If it does not react it is stuck, then the only way out is a reset of the RasPi */
+static void request_reset()
+{
+    const uint64_t start = get_microseconds();
+
+    __m68k_state->INTF.RESET = 1;
+    asm volatile("dsb sy; sev" ::: "memory");
+
+    while (ignore_reset == 0)
+    {
+        if (get_microseconds() - start > 1000000)
+        {
+            kprintf("[HKEEP] m68k does not react, resetting RasPi now...\n");
+            pi_reset();
+        }
+        asm volatile("wfe");
+    }
 }
 
 
@@ -2191,6 +2355,10 @@ void ps_housekeeper()
 
         if (housekeeper_enabled)
         {
+#if EMU68_HOUSEKEEPER_STATS
+            CheckStats();
+#endif
+
             uint32_t pin = LE32(GPIO->GPLEV0);
 #if 0
             static uint64_t last_stats_shown = 0;
@@ -2261,8 +2429,12 @@ void ps_housekeeper()
 
             if ((pin & (1 << PIN_KBRESET)) == 0 && ignore_reset == 0)
             {
-                kprintf("[HKEEP] Houskeeper will reset RasPi now...\n");
-                pi_reset();
+                if (globals.soft_reset) {
+                    request_reset();
+                } else {
+                    kprintf("[HKEEP] Houskeeper will reset RasPi now...\n");
+                    pi_reset();
+                }
             }
         }
     }
@@ -2271,8 +2443,12 @@ void ps_housekeeper()
 /* Send reset from Emu68 to the mainbard. Set a flag to let housekeeper ignore it */
 void ps_send_reset()
 {
+    PPC_PauseForReset();
+
     if(gic_available())
         gic_local_disable();
+
+    reset_hardware();
 
     ignore_reset = 1;
 
@@ -2290,6 +2466,8 @@ void ps_send_reset()
     board_idx = 0;
 
     usleep(10000);
+
+    PPC_ResumeAfterReset();
 
     ignore_reset = 0;
 }
@@ -2323,7 +2501,8 @@ void ps_memtest(unsigned int test_size)
 
     asm volatile("mrs %0, CNTFRQ_EL0":"=r"(clkspeed));
 
-    kprintf_pc(__putc, NULL, "MemBench with size %dK requested through commandline\n", test_size / 1024);
+    kprintf_pc(__putc, NULL, "MemBench with size %dK requested through commandline\n", test_size);
+    test_size <<= 10;
 
     num_iter = 1;
 

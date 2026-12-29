@@ -15,16 +15,11 @@
 #include "disasm.h"
 #include "RegisterMapping.h"
 #include "globals.h"
-#ifdef BIGMIG_DE25
-#include "de25_ppcdiag.h"
-#endif
-#if defined(BIGMIG_DE25) && BM25_PPC
-int bm25_ppc_l2_open(void);
-#endif
 
 #ifdef PISTORM_CLASSIC
 #define PS_PROTOCOL_IMPL
 #include "pistorm/ps_protocol.h"
+#include "ps_bus_lock.h"
 #endif
 
 register uint64_t (*ARMCode)() __asm__("x12");
@@ -61,9 +56,15 @@ static inline void setLastPC(uint32_t pc)
 
 extern struct List ICache[EMU68_HASHSIZE];
 extern struct M68KState *__m68k_state;
+
+/* Chipset interrupt shadows, maintained in aarch64/vectors.c */
+extern struct INT_shadow {
+    uint16_t INTENA;
+    uint16_t INTREQ;
+    uint8_t  ARMPending;
+} INT_shadow;
 //void M68K_LoadContext(struct M68KState *ctx);
 //void M68K_SaveContext(struct M68KState *ctx);
-void M68K_PrintContext(struct M68KState *ctx);
 
 void M68K_LoadContext(struct M68KState *ctx)
 {
@@ -178,13 +179,13 @@ static_assert((EMU68_LRU_WAY_COUNT * sizeof(struct Entry)) % 64 == 0,
     Get the chain slot from the value left in x12 by a chained exit. Only slots of code
     residing in the JIT cache can be linked.
 */
-static inline struct ChainSlot *GetChainSlot(uintptr_t addr)
+static inline HostChainSlot *GetChainSlot(uintptr_t addr)
 {
     const uintptr_t exec_bit = 0x0000001000000000ULL;
     const uintptr_t offset = addr - ((uintptr_t)globals.m68k_jit_virt_base | exec_bit);
 
     if (offset < __m68k_state->JIT_CACHE_TOTAL)
-        return (struct ChainSlot *)(addr & ~exec_bit);
+        return (HostChainSlot *)(addr & ~exec_bit);
 
     return NULL;
 }
@@ -271,7 +272,7 @@ void LRU_InsertBlock(struct LRU *lru, struct M68KTranslationUnit *unit)
 
     // Insert new entry
     e[loc].m68k = unit->mt_M68kAddress;
-    e[loc].arm = unit->mt_ARMEntryPoint;
+    e[loc].arm = unit->mt_HostEntryPoint;
 
     // Touch the last used
     uint64_t current = lru->alloc[set] & ~mask; 
@@ -320,7 +321,7 @@ static uint32_t* FindUnitQuick(struct LRU *lru, struct List *icache, struct M68K
         if (un.unit->mt_Key == key)
         {
             /* Tell CPU we are going to execute the code soon, give it time to prefetch eventually */
-            asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_ARMEntryPoint));
+            asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_HostEntryPoint));
 
             /* Node was found and it was not the first one in the bucket, move it to the top now */
             if (bucket->lh_Head.ln_Next != un.node) {
@@ -331,7 +332,7 @@ static uint32_t* FindUnitQuick(struct LRU *lru, struct List *icache, struct M68K
 #if EMU68_USE_LRU
             LRU_InsertBlock(lru, un.unit);
 #endif
-            return (void*)un.unit->mt_ARMEntryPoint;
+            return (void*)un.unit->mt_HostEntryPoint;
         } else if (un.unit->mt_M68kAddress == u.mt_M68kAddress) {
             /* 
                 The code from current epoch was not found, but there is a code with right entry point 
@@ -353,10 +354,10 @@ static uint32_t* FindUnitQuick(struct LRU *lru, struct List *icache, struct M68K
         */
         if (candidateUnit != NULL) {
             /* Prefetch first, during prefetch we will insert the entry into LRU */
-            asm volatile ("prfm plil1keep, [%0]"::"r"(candidateUnit->mt_ARMEntryPoint));
+            asm volatile ("prfm plil1keep, [%0]"::"r"(candidateUnit->mt_HostEntryPoint));
             LRU_InsertBlock(lru, candidateUnit);
             M68K_LoadContext(ctx);
-            return candidateUnit->mt_ARMEntryPoint;
+            return candidateUnit->mt_HostEntryPoint;
         }
     }
 
@@ -382,7 +383,7 @@ static inline struct M68KTranslationUnit *FindUnitNoLRU(struct List *icache)
         if (un.unit->mt_M68kAddress == PC)
         {
             /* Tell CPU we are going to execute the code soon, give it time to prefetch eventually */
-            asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_ARMEntryPoint));
+            asm volatile ("prfm plil1keep, [%0]"::"r"(un.unit->mt_HostEntryPoint));
 
             /* Node was found and it was not the first one in the bucket, move it to the top now */
             if (bucket->lh_Head.ln_Next != un.node) {
@@ -429,6 +430,15 @@ void ProcessIRQ(struct M68KState *ctx)
     uint32_t vector;
     uint32_t vbr;
 
+#ifdef PISTORM_ANY_MODEL
+    /* Leave the JIT or interpreter, the main loop does the reset */
+    if (unlikely(ctx->INTF.RESET))
+    {
+        ARMCode = 0;
+        return;
+    }
+#endif
+
     /* Find out requested IPL level based on ARM state and real IPL line */
     if (ctx->INTF.ARM_err)
     {
@@ -442,13 +452,21 @@ void ProcessIRQ(struct M68KState *ctx)
         {
             level = 6;
         }
-        else if (ctx->INTF.PPC
-#if defined(BIGMIG_DE25) && BM25_PPC
-                 && bm25_ppc_l2_open()
-#endif
-                )
+        else if (ctx->INTF.PPC)
         {
+#ifdef PISTORM_ANY_MODEL
+            /*
+                PPC requests are shown to exec as PORTS (INTREQR bit 3, vectors.c), so
+                level 2 is raised only while INTEN and PORTS are enabled, as the chipset
+                would. The request stays latched in INTF.PPC and is delivered after
+                Enable(). The flag is set by the PPC core, so the gate is checked here
+                rather than when it is set.
+            */
+            if ((INT_shadow.INTENA & 0x4008) == 0x4008)
+                level = 2;
+#else
             level = 2;
+#endif
         }
 
         /* Now, if Higher-level interrupt was coming from Paula, report it */
@@ -464,6 +482,17 @@ void ProcessIRQ(struct M68KState *ctx)
         {
             int ipl_level;
 
+#ifdef PISTORM_CLASSIC
+            /*
+                The status register read is a bus access. With the PPC enabled, serialise
+                it with the PPC core first (ps_bus), then with the write buffer core
+                (bus_lock). This order matters: the PPC core waits for the write buffer
+                to drain while holding ps_bus, so bus_lock must never be held while
+                waiting for ps_bus.
+            */
+            if (unlikely(globals.ppc_enable))
+                ps_bus_lock();
+#endif
 #if PISTORM_WRITE_BUFFER
             while(__atomic_test_and_set(&bus_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
 #endif
@@ -473,6 +502,11 @@ void ProcessIRQ(struct M68KState *ctx)
 #if PISTORM_WRITE_BUFFER
             __atomic_clear(&bus_lock, __ATOMIC_RELEASE);
 #endif
+#ifdef PISTORM_CLASSIC
+            if (unlikely(globals.ppc_enable))
+                ps_bus_unlock();
+#endif
+
             /* Obtained IPL level higher than until now detected? */
             if (ipl_level > level)
             {
@@ -486,7 +520,6 @@ void ProcessIRQ(struct M68KState *ctx)
     SR = getSR();
 
     int IPL_mask = (SR & SR_IPL) >> SRB_IPL;
-
 
     /* Any unmasked interrupts? Proceess them */
     if (level == 7 || level > IPL_mask)
@@ -544,9 +577,7 @@ void InterpreterLoop()
     struct M68KState *ctx = getCTX();
 
     /* Prepare vector 0; 1 which gets added to the INSN_COUNTER after every executed instruction */
-#ifndef BM25_OMMX2
     asm volatile("mov v22.d[1], xzr\n\tmov v22.d[0], %0"::"r"(1));
-#endif
 
     /* ARMCode pointer misused - it will hold interpreter jump table instead */
     extern INTERPRET_Function __interpreter_jumptable_start __attribute__((aligned(4096)));
@@ -586,11 +617,7 @@ void InterpreterLoop()
         code(opcode);
 
         /* Increase instruction counter */
-#ifdef BM25_OMMX2
-        reserved_reg_q20 = vsetq_lane_u64(vgetq_lane_u64(reserved_reg_q20, 0) + 1, reserved_reg_q20, 0);
-#else
         reserved_reg_q20 = vaddq_u64(reserved_reg_q20, reserved_reg_q22);
-#endif
 
         /* Check if any interrupts are pending, modify PC and stack if necessary */
         if (unlikely(ctx->INT64 != 0))
@@ -605,9 +632,7 @@ void TraceInterpreterLoop()
     struct M68KState *ctx = getCTX();
 
     /* Prepare vector 0; 1 which gets added to the INSN_COUNTER after every executed instruction */
-#ifndef BM25_OMMX2
     asm volatile("mov v22.d[1], xzr\n\tmov v22.d[0], %0"::"r"(1));
-#endif
 
     /* ARMCode pointer misused - it will hold interpreter jump table instead */
     extern INTERPRET_Function __interpreter_jumptable_start __attribute__((aligned(4096)));
@@ -648,11 +673,7 @@ void TraceInterpreterLoop()
         code(opcode);
 
         /* Increase instruction counter */
-#ifdef BM25_OMMX2
-        reserved_reg_q20 = vsetq_lane_u64(vgetq_lane_u64(reserved_reg_q20, 0) + 1, reserved_reg_q20, 0);
-#else
         reserved_reg_q20 = vaddq_u64(reserved_reg_q20, reserved_reg_q22);
-#endif
 
         /*
             Per the 68k exception priority rules, within Group 1 Trace has
@@ -683,21 +704,12 @@ void TraceInterpreterLoop()
     } while (likely(ARMCode != NULL) && (getSR() & (SR_T0 | SR_T1)) != 0);
 }
 
-#ifdef BIGMIG_DE25
-extern uint32_t bm25_jit_ie_mask;
-extern volatile uint32_t bm25_jit_flush_req;
-extern void bm25_jit_flush_service(void);
-
-#include "de25_itc.h"
-static struct bm25_itc_entry bm25_itc[BM25_ITC_ENTRIES] __attribute__((aligned(64)));
-#endif
-
 void JITLoop()
 {
     struct M68KState *ctx = getCTX();
     struct List *cache = ICache;
     struct LRU* lru = &LRU;
-    struct ChainSlot *slot = NULL;
+    HostChainSlot *slot = NULL;
     uint64_t slot_epoch = 0;
 
     while(1)
@@ -706,9 +718,6 @@ void JITLoop()
         if (unlikely(PC == 0)) {
             return;
         }
-#endif
-#ifdef BIGMIG_DE25
-        const uint64_t itc_epoch = ctx->JIT_EPOCH;
 #endif
         /*
             Find unit in the LRU, if faild in the hashtable and if that faild
@@ -733,7 +742,7 @@ void JITLoop()
             M68K_LoadContext(ctx);
 
             /* Prepare ARM pointer in x12 */
-            ARMCode = unit->mt_ARMEntryPoint;
+            ARMCode = unit->mt_HostEntryPoint;
         }
 
         /*
@@ -742,14 +751,9 @@ void JITLoop()
         */
         if (slot != NULL && slot_epoch == ctx->JIT_EPOCH && slot->cs_M68kAddress == PC)
         {
-            slot->cs_ARMEntry = (uintptr_t)ARMCode;
+            slot->cs_HostEntry = (uintptr_t)ARMCode;
             slot->cs_Epoch = slot_epoch;
         }
-
-#ifdef BIGMIG_DE25
-        if (likely(!(ctx->JIT_CONTROL2 & BM25_JC2F_NO_ITC)))
-            bm25_itc_fill(bm25_itc, PC, (uintptr_t)ARMCode, itc_epoch);
-#endif
 
         uintptr_t entry = (uintptr_t)ARMCode;
 
@@ -776,9 +780,6 @@ void JITLoop()
             to run again.
         */
         if (unlikely(ARMCode == 0)) return;
-#ifdef BIGMIG_DE25
-        if (unlikely(!bm25_jit_ie_mask)) return;
-#endif
     }
 }
 
@@ -801,13 +802,6 @@ void JITLoopWithCRC32()
         /*
             Find unit without checking LRU
         */
-#ifdef BIGMIG_DE25
-        if (unlikely(bm25_jit_flush_req)) {
-            M68K_SaveContext(ctx);
-            bm25_jit_flush_service();
-            M68K_LoadContext(ctx);
-        }
-#endif
         struct M68KTranslationUnit *node = FindUnitNoLRU(cache);
 
         /* Save context, functions called below can */
@@ -823,7 +817,7 @@ void JITLoopWithCRC32()
             node = M68K_GetTranslationUnit((uint16_t *)(uintptr_t)ctx->PC);
         }
 
-        ARMCode = node->mt_ARMEntryPoint;
+        ARMCode = node->mt_HostEntryPoint;
 
         M68K_LoadContext(ctx);
 
@@ -842,9 +836,6 @@ void JITLoopWithCRC32()
             to run again.
         */
         if (unlikely(ARMCode == 0)) return;
-#ifdef BIGMIG_DE25
-        if (unlikely(getCACR() & bm25_jit_ie_mask)) return;
-#endif
     }
 }
 
@@ -853,16 +844,22 @@ void MainLoop()
     struct M68KState *ctx = getCTX();
 
     LRU_InvalidateAll();
-#ifdef BIGMIG_DE25
-    bm25_itc_init(bm25_itc);
-    ctx->BM25_ITC = bm25_itc;
-#endif
 
     M68K_LoadContext(ctx);
 
     /* The JIT loop is running forever */
     while(1)
     {
+#ifdef PISTORM_ANY_MODEL
+        if (unlikely(ctx->INTF.RESET)) {
+            extern void ps_handle_kbreset(struct M68KState *ctx);
+            M68K_SaveContext(ctx);
+            ps_handle_kbreset(ctx);
+            LRU_InvalidateAll();
+            setLastPC(0xffffffff);
+            M68K_LoadContext(ctx);
+        }
+#endif
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
             M68K_SaveContext(ctx);
@@ -878,11 +875,7 @@ void MainLoop()
             TraceInterpreterLoop();
         }
         /* If caches are enabled, go into JIT loop */
-#ifdef BIGMIG_DE25
-        else if (likely(getCACR() & bm25_jit_ie_mask))
-#else
         else if (likely(getCACR() & CACR_IE))
-#endif
         {
             JITLoop();
         }

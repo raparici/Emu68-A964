@@ -41,9 +41,7 @@
 static const uintptr_t PHYS_VIRT_OFFSET = 0xffffff9000000000;
 
 /* Number of 4K pages in the MMU pool */
-#ifndef MMU_POOL_SIZE
-#define MMU_POOL_SIZE 2048
-#endif
+#define MMU_POOL_SIZE 512
 
 struct mmu_page
 {
@@ -53,6 +51,9 @@ struct mmu_page
         uint64_t mp_entries[512];
     };
 };
+
+/* The pool is taken from the top of RAM, the kernel is moved right below and has to stay 2MB aligned */
+_Static_assert((MMU_POOL_SIZE * sizeof(struct mmu_page)) % SZ_2M == 0, "MMU pool must be a multiple of 2MB");
 
 /* L1 table of the half selected by virt. TTBR may carry ASID/CnP bits, mask them off */
 static inline struct mmu_page *mmu_root(uintptr_t virt)

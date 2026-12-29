@@ -114,6 +114,18 @@ void gic_irq_disable(unsigned int id)
     wr32le(gic_base + GICD_ICENABLER(reg), bit);
 }
 
+// Disable all shared peripheral interrupts and forget those pending or active. SGIs and PPIs are private to a core
+void gic_irq_disable_all_spis()
+{
+    const uint32_t regs = (rd32le(gic_base + GICD_TYPER) & 31) + 1;
+
+    for (uint32_t reg = 1; reg < regs; reg++) {
+        wr32le(gic_base + GICD_ICENABLER(reg), 0xffffffff);
+        wr32le(gic_base + GICD_ICPENDR(reg), 0xffffffff);
+        wr32le(gic_base + GICD_ICACTIVER(reg), 0xffffffff);
+    }
+}
+
 void gic_set_priority(unsigned int id, uint8_t prio)
 {
     uintptr_t reg = id / 4;
@@ -260,6 +272,14 @@ void intc_global_init()
             }
         }
 
+#ifdef BCM2712
+        if (gic_virt_base[0] >= 0x1000000000ULL) {
+            gic_virt_base[0] += 0xffffff9000000000ULL;
+        }
+        if (gic_virt_base[1] >= 0x1000000000ULL) {
+            gic_virt_base[1] += 0xffffff9000000000ULL;
+        }
+#endif
         gic_base = gic_virt_base[0];
         gic_base_cpu = gic_virt_base[1];
 
@@ -337,12 +357,17 @@ void intc_global_init()
             }
         }
 
+#ifdef BCM2712
+        if (local_intc_base >= 0x1000000000ULL) {
+            local_intc_base += 0xffffff9000000000ULL;
+        }
+#endif
         kprintf("[BOOT] Found Legacy INTC @ %p\n", local_intc_base);
     }
 
     if (gic_base) {
         gic_local_init();
-    } else {
+    } else if (local_intc_base) {
         legacy_local_init();
     }
 }

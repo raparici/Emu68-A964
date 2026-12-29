@@ -38,11 +38,17 @@
 #define PPC_NAN_PROPAGATION     0
 #endif
 
+/* Set 0 to let every exit of PPC translation unit return to the main loop instead of chaining it with the next unit */
+#ifndef EMU68_PPC_CHAINING
+#define EMU68_PPC_CHAINING      1
+#endif
+
+/* Number of entries in the cache of PPC jump targets (blr, bctr), as power of two. 16 bytes per entry */
+#define EMU68_PPC_JUMP_CACHE_BITS   11
+
 #define EMU68_USE_LRU           1
 #define EMU68_LRU_WAY_COUNT     4
-#ifndef EMU68_LRU_SET_COUNT
 #define EMU68_LRU_SET_COUNT     512
-#endif
 
 #define EMU68_ARM_CACHE_SIZE    (4*1024*1024)
 #define EMU68_M68K_INSN_DEPTH   256
@@ -78,11 +84,13 @@
 #define VERSION_STRING_DATE ""
 #endif
 
-#define KERNEL_SYS_PAGES        16
+#define KERNEL_SYS_PAGES        24
 #define KERNEL_JIT_PAGES        32
 #define KERNEL_RSRVD_PAGES      (KERNEL_SYS_PAGES)
 
 #define EMU68_LOG_FETCHES       0
 #define EMU68_LOG_USES          0
+
+#define EMU68_HOUSEKEEPER_STATS 0
 
 #endif /* _CONFIG_H */

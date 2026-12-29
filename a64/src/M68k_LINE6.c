@@ -103,123 +103,12 @@ uint32_t EMIT_BRA(struct TranslatorContext *ctx, uint16_t opcode)
         ctx->tc_M68kCodePtr = (void *)((uintptr_t)bra_rel_ptr + bra_off);
     }
     else
-    {
-#ifdef BIGMIG_DE25
-        EMIT_KnownTargetExit(ctx, (uint16_t *)((uintptr_t)bra_rel_ptr + bra_off));
-#endif
         EMIT(ctx, INSN_TO_LE(0xffffffff));
-    }
 
     return 1;
 }
 
 uint32_t EMIT_BSR(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_BRA")));
-
-static uint32_t SkippableWords(uint16_t *insn)
-{
-    uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)insn);
-    uint8_t mode = (opcode >> 3) & 7;
-    uint8_t opmode = (opcode >> 6) & 7;
-    uint8_t size = (opcode >> 6) & 3;
-
-    switch (opcode >> 12)
-    {
-        case 0x0:   /* BTST/BCHG/BCLR/BSET #imm,Dn and Dm,Dn */
-            if ((opcode & 0xfff8) == 0x0800 || (opcode & 0xfff8) == 0x0840 ||
-                (opcode & 0xfff8) == 0x0880 || (opcode & 0xfff8) == 0x08c0)
-                return 2;
-            if ((opcode & 0xf138) == 0x0100)
-                return 1;
-            return 0;
-
-        case 0x2:
-        case 0x3:
-            if (mode <= 1 && ((opcode >> 6) & 7) <= 1 && !((opcode >> 12) == 3 && ((opcode >> 6) & 7) == 0))
-                return 1;
-            return 0;
-
-        case 0x4:   /* CLR, NEG, NOT, TST Dn; SWAP, EXT, EXTB Dn */
-            if (((opcode & 0xff00) == 0x4200 || (opcode & 0xff00) == 0x4400 ||
-                 (opcode & 0xff00) == 0x4600 || (opcode & 0xff00) == 0x4a00) && size != 3 && mode == 0)
-                return 1;
-            if ((opcode & 0xfff8) == 0x4840 ||
-                (opcode & 0xfff8) == 0x48c0 || (opcode & 0xfff8) == 0x49c0)
-                return 1;
-            return 0;
-
-        case 0x5:   /* ADDQ / SUBQ to Dn or An (.B to An is illegal: it would end the unit) */
-            if (size != 3 && (mode == 0 || (mode == 1 && size != 0)))
-                return 1;
-            return 0;
-
-        case 0x7:   /* MOVEQ */
-            if ((opcode & 0x0100) == 0)
-                return 1;
-            return 0;
-
-        case 0x8:   /* OR Dm,Dn */
-        case 0xc:   /* AND Dm,Dn */
-            if (opmode <= 2 && mode == 0)
-                return 1;
-            return 0;
-
-        case 0x9:   /* SUB Rm,Dn, SUBA Rm,An */
-        case 0xd:   /* ADD Rm,Dn, ADDA Rm,An */
-            if ((opmode <= 2 || opmode == 3 || opmode == 7) && (mode == 0 || (mode == 1 && opmode != 0)))
-                return 1;
-            return 0;
-
-        case 0xb:   /* CMP Rm,Dn, CMPA Rm,An, EOR Dm,Dn */
-            if ((opmode <= 2 || opmode == 3 || opmode == 7) && (mode == 0 || (mode == 1 && opmode != 0)))
-                return 1;
-            if (opmode >= 4 && opmode <= 6 && mode == 0)
-                return 1;
-            return 0;
-
-        case 0xe:
-            if (size != 3 && !((opcode & 0xf0f8) == 0xe058 && (opcode & 0x0e00) == 0))
-                return 1;
-            return 0;
-    }
-
-    return 0;
-}
-
-static int ShortSkip(struct TranslatorContext *ctx, uint16_t *target)
-{
-    extern uint32_t insn_count;
-    uint16_t *p = ctx->tc_M68kCodePtr;
-    uint32_t n = 0;
-
-#ifdef BIGMIG_DE25
-    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_FWDSKIP)
-        return 0;
-#endif
-
-    if (target <= p || M68K_JoinPending(ctx))
-        return 0;
-
-    while (n < 2 && p < target)
-    {
-        uint32_t words = SkippableWords(p);
-
-        if (words == 0)
-            return 0;
-
-        p += words;
-        n++;
-    }
-
-    if (p != target)
-        return 0;
-
-    uint32_t depth = (__m68k_state->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
-    if (depth == 0)
-        depth = JCCB_INSN_DEPTH_MASK + 1;
-
-    /* The branch itself and the skipped instructions must all be translated in this unit */
-    return insn_count + 1 + n <= depth;
-}
 
 uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
 {
@@ -276,50 +165,13 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
 #endif
 #endif
 
-    if (take_branch && M68K_GetLoopEntry(ctx, (uint16_t *)branch_target))
-        take_branch = 0;
-    else if (take_branch && branch_target < (intptr_t)ctx->tc_M68kCodePtr)
-        M68K_RequestLoopEntry(ctx, (uint16_t *)branch_target);
-
     if (take_branch)
     {
         m68k_condition ^= 1;
     }
 
-    if (!take_branch && ShortSkip(ctx, (uint16_t *)branch_target))
-    {
-        uint32_t join_type = 0;
-        intptr_t skip = branch_target - (intptr_t)ctx->tc_M68kCodePtr;
-
-        if (!EMIT_ConditionOnHostFlags(m68k_condition))
-            RA_GetCC(ctx);
-
-        RA_StoreDirtyFPURegs(ctx);
-        RA_StoreDirtyM68kRegs(ctx);
-        RA_StoreCC(ctx);
-        RA_StoreFPCR(ctx);
-        RA_StoreFPSR(ctx);
-
-        if (branch_offset > 0 && branch_offset < 4096)
-            EMIT(ctx, add_immed(REG_PC, REG_PC, branch_offset));
-        else if (branch_offset > -4096 && branch_offset < 0)
-            EMIT(ctx, sub_immed(REG_PC, REG_PC, -branch_offset));
-        else if (branch_offset != 0) {
-            EMIT_LoadImmediate(ctx, 0, branch_offset);
-            EMIT(ctx, add_reg(REG_PC, REG_PC, 0, LSL, 0));
-        }
-
-        EMIT_SetOffsetPC(ctx, -skip);
-
-        EMIT_JumpOnCondition(ctx, m68k_condition, 0, &join_type);
-        M68K_RequestJoin(ctx, (uint16_t *)branch_target, ctx->tc_CodePtr - 1, join_type);
-
-        return 1;
-    }
-
     /* Force getting CC in place */
-    if (!EMIT_ConditionOnHostFlags(m68k_condition))
-        RA_GetCC(ctx);
+    RA_GetCC(ctx);
 
     /* Prepare fake jump on condition, assume def branch is taken */
     uint32_t fixup_type = 0;
@@ -421,8 +273,8 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
         }
     }
 
-    /* Insert local exit */
-    uint32_t inner_loop = EMIT_LocalExit(ctx, 1, other_pc);
+    /* Insert local exit: back to the start of the unit, or chained with the unit of the other direction */
+    bool inner_loop = EMIT_ChainedExit(ctx, 1, other_pc);
     uint32_t *exit_code_end = ctx->tc_CodePtr;
 
     /* Insert fixup location */

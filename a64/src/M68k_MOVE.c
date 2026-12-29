@@ -76,50 +76,6 @@ uint32_t GetSR_Line7(uint16_t opcode)
     }
 }
 
-#ifdef BIGMIG_DE25
-int bm25_intena_fast(uint32_t value);
-extern struct M68KState *__m68k_state;
-
-static uint32_t *bm25_intfold(struct TranslatorContext *ctx, uint16_t opcode, uint32_t value, uint8_t ext_count)
-{
-    if (opcode != 0x33fc || ext_count != 1 || (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_INTFOLD))
-        return NULL;
-    if (value != 0x4000 && value != 0xc000)
-        return NULL;
-    uint32_t addr = ((uint32_t)cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]) << 16)
-                  | cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[2]);
-    if (addr != 0x00dff09a)
-        return NULL;
-
-    union {
-        uint64_t u64;
-        uint16_t u16[4];
-    } u;
-
-    u.u64 = (uintptr_t)bm25_intena_fast;
-
-    EMIT_SaveRegFrame(ctx, RA_GetTempAllocMask() | REG_PROTECT);
-
-    EMIT(ctx,
-        mov_immed_u16(0, (uint16_t)value, 0),
-
-        mov64_immed_u16(1, u.u16[3], 0),
-        movk64_immed_u16(1, u.u16[2], 1),
-        movk64_immed_u16(1, u.u16[1], 2),
-        movk64_immed_u16(1, u.u16[0], 3),
-
-        blr(1)
-    );
-
-    EMIT_RestoreRegFrame(ctx, RA_GetTempAllocMask() | REG_PROTECT);
-
-    uint32_t *fixup = ctx->tc_CodePtr;
-    EMIT(ctx, cbnz(0, 1));
-
-    return fixup;
-}
-#endif
-
 uint32_t EMIT_move(struct TranslatorContext *ctx)
 {
     uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr);
@@ -581,14 +537,7 @@ uint32_t EMIT_move(struct TranslatorContext *ctx)
                     EMIT(ctx, orr_reg(dn, dn, tmp_reg, LSL, 0));
                 }
             } else {
-#ifdef BIGMIG_DE25
-                uint32_t *bm25_fold = is_load_immediate ? bm25_intfold(ctx, opcode, immediate_value, ext_count) : NULL;
-#endif
                 EMIT_StoreToEffectiveAddress(ctx, size, &tmp_reg, tmp, &ext_count, 0);
-#ifdef BIGMIG_DE25
-                if (bm25_fold)
-                    *bm25_fold = cbnz(0, ctx->tc_CodePtr - bm25_fold);   /* served: past the faulting store */
-#endif
             }
         }
 

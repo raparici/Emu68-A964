@@ -24,6 +24,7 @@
 #include "RegisterAllocator.h"
 #include "version.h"
 #include "globals.h"
+#include "address_space.h"
 #include "logo/logo_emu68.h"
 #include "logo/logo_ppc.h"
 #include "logo/logo_pistorm.h"
@@ -31,6 +32,7 @@
 #include "ps_protocol.h"
 #endif
 
+bool first_map;
 void _start();
 void _boot();
 void move_kernel(intptr_t from, intptr_t to);
@@ -214,6 +216,10 @@ void put_char(uint8_t c)
 {
     if (framebuffer && pitch)
     {
+        /* Glyph cell: rows text_y*16+5 .. +15, pixels 4+text_x*8 .. +7. Drop anything outside the framebuffer. */
+        if (c >= 32 && ((text_y * 16 + 5 + 16) > fb_height || (4 + text_x * 8 + 8) > fb_width))
+            return;
+
         uint16_t *pos_in_image = (uint16_t*)((uintptr_t)framebuffer + (text_y * 16 + 5)* pitch);
         pos_in_image += 4 + text_x * 8;
 
@@ -250,6 +256,33 @@ static void __putc(void *data, char c)
     if (c != 0) {
         put_char(c);
     }
+}
+
+static void puts(const char *c)
+{
+    if (c)
+    {
+        while (*c)
+        {
+            __putc(NULL, *c++);
+        }
+    }
+}
+
+/* Height of an RLE logo, read from its header: width and height are 7-bit varints (bit 7 = more), as in rle_decode() */
+static uint32_t rle_logo_height(const uint8_t *logo_rle)
+{
+    uint32_t h = 0;
+
+    while (*logo_rle++ & 0x80);
+
+    while (1) {
+        h = (h << 7) | (*logo_rle & 0x7f);
+        if ((*logo_rle++ & 0x80) == 0)
+            break;
+    }
+
+    return h;
 }
 
 struct EmuLogo *rle_decode(uint8_t *logo_rle, uint32_t length)
@@ -410,18 +443,18 @@ void display_logo()
     switch(pistorm_model)
     {
         case PISTORM_MODEL_16:
-            kprintf_pc(__putc, NULL, "PiStorm16, ");
+            puts("PiStorm16, ");
             break;
         case PISTORM_MODEL_32:
-            kprintf_pc(__putc, NULL, "PiStorm32lite, ");
+            puts("PiStorm32lite, ");
             break;
     }
 #elif defined(PISTORM_CLASSIC)
-    kprintf_pc(__putc, NULL, "PiStorm Classic, ");
+    puts("PiStorm Classic, ");
 #endif
 #endif
     /* Print EMu68 version number and git sha. */
-    kprintf_pc(__putc, NULL, &VERSION_STRING[6]);
+    puts(&VERSION_STRING[6]);
     
     /* Reset test coordinates for further text printing (e.g. buptest) */
     text_x = 0;
@@ -443,8 +476,21 @@ uintptr_t top_of_ram;
 #include "ps_protocol.h"
 #endif
 
+// Combine consecutive device tree cells into a single 64-bit value
+static uint64_t read_cells(const uint32_t *cells, int count)
+{
+    uint64_t value = 0;
+
+    while (count-- > 0)
+    {
+        value = (value << 32) | BE32(*cells++);
+    }
+
+    return value;
+}
+
 // Helper function to map peripheral ranges
-void map_peripheral_ranges(char *node_name, uint32_t *start_map)
+void map_peripheral_ranges(char *node_name)
 {
     int is_scb = strcmp(node_name, "/scb") == 0;
 
@@ -463,33 +509,53 @@ void map_peripheral_ranges(char *node_name, uint32_t *start_map)
     int addr_bus_len = dt_get_property_value_u32(e, "#address-cells", 1, TRUE);
     int size_bus_len = dt_get_property_value_u32(e, "#size-cells", 1, TRUE);
 
-    int pos_abus = addr_bus_len - 1;
-    int pos_acpu = pos_abus + addr_cpu_len;
-    int pos_sbus = pos_acpu + size_bus_len;
+    const int entry_len = addr_bus_len + addr_cpu_len + size_bus_len;
 
-    while (len > 0)
+    for (; len > 0; len -= sizeof(uint32_t) * entry_len, ranges += entry_len)
     {
-        uint32_t addr_bus, addr_cpu;
-        uint32_t addr_len;
-
-        addr_bus = BE32(ranges[pos_abus]);
-        addr_cpu = BE32(ranges[pos_acpu]);
-        addr_len = BE32(ranges[pos_sbus]);
+        uint32_t *cpu_cells = ranges + addr_bus_len;
+        const uint64_t addr_bus = read_cells(ranges, addr_bus_len);
+        const uint64_t addr_cpu = read_cells(cpu_cells, addr_cpu_len);
+        const uint64_t addr_len = read_cells(cpu_cells + addr_cpu_len, size_bus_len);
+        uintptr_t virt = AS_INVALID;
 
         /* Ignore large identity mappings in /scb branch */
-        if(is_scb && addr_bus == addr_cpu)
+        if (is_scb && addr_bus == addr_cpu)
         {
-            len -= sizeof(int32_t) * (addr_bus_len + addr_cpu_len + size_bus_len);
-            ranges += addr_bus_len + addr_cpu_len + size_bus_len;
             continue;
         }
 
-        mmu_map(addr_cpu, *start_map << 21, addr_len,
+        /* The allocator takes 32-bit sizes, reject anything exceeding its window */
+        if (addr_len <= AS_SIZE)
+        {
+            if (first_map) {
+                virt = addressSpaceAllocFixed(0xf2000000, addr_len, e->on_name);
+                first_map = false;
+            } else {
+                virt = addressSpaceAlloc(addr_len, e->on_name);
+            }
+        }
+
+        if (virt == AS_INVALID)
+        {
+            kprintf("[BOOT] FATAL: No address space for %s range, cpu: %08x%08x, len: %08x%08x\n", e->on_name,
+                    (uint32_t)(addr_cpu >> 32), (uint32_t)addr_cpu, (uint32_t)(addr_len >> 32), (uint32_t)addr_len);
+            continue;
+        }
+
+        mmu_map(addr_cpu, virt, addr_len,
                 MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
 
-        kprintf("bus: %08x, cpu: %08x, len: %08x\n", addr_bus, addr_cpu, addr_len);
+        kprintf("bus: %08x%08x, cpu: %08x%08x, virt: %08x, len: %08x\n",
+                (uint32_t)(addr_bus >> 32), (uint32_t)addr_bus, (uint32_t)(addr_cpu >> 32), (uint32_t)addr_cpu,
+                (uint32_t)virt, (uint32_t)addr_len);
 
-        ranges[pos_acpu] = BE32(*start_map << 21);
+        /* Store the new CPU address. It is always 32-bit, so clear all upper cells */
+        for (int i = 0; i < addr_cpu_len - 1; i++)
+        {
+            cpu_cells[i] = 0;
+        }
+        cpu_cells[addr_cpu_len - 1] = BE32((uint32_t)virt);
 
         #if 0
         if (addr_bus == 0x40000000) {
@@ -497,23 +563,23 @@ void map_peripheral_ranges(char *node_name, uint32_t *start_map)
             local_intc_base = *start_map << 21;
         }
         #endif
-
-        // Round up length to nearest 2 MiB and calculate addend for next mapping
-        uint32_t addend = (addr_len + (1 << 21) - 1) >> 21;
-        
-        *start_map += addend;
-
-        len -= sizeof(int32_t) * (addr_bus_len + addr_cpu_len + size_bus_len);
-        ranges += addr_bus_len + addr_cpu_len + size_bus_len;
     }
 }
 
 /* Helper to clamp and map PCIe MMIO window and publish DT properties */
-static void map_pcie_mmio_window(uint32_t *start_map)
+static void map_pcie_mmio_window()
 {
     /* Resolve PCIe node via alias pcie0 */
     of_node_t *pcie = NULL;
     of_node_t *aliases = dt_find_node("/aliases");
+    of_node_t *emu68 = dt_find_node("/emu68");
+    uintptr_t pcie_window_size = 0x04000000;
+
+    /* The window size is clamped to 64MB or whatever user specified to Emu68 */
+    if (emu68) {
+        pcie_window_size = dt_get_property_value_u32(emu68, "pcie-window-size", 0x04000000u, 0);
+    }
+
     if (aliases)
     {
         of_property_t *ap = dt_find_property(aliases, "pcie0");
@@ -554,6 +620,8 @@ static void map_pcie_mmio_window(uint32_t *start_map)
         if (is_mem32 && !is_prefetch)
         {
             uint64_t phys;
+            uintptr_t virt;
+
             if (addr_cpu_len >= 2)
             {
                 phys = BE32(ranges[addr_bus_len + addr_cpu_len - 2]);
@@ -565,29 +633,23 @@ static void map_pcie_mmio_window(uint32_t *start_map)
                 break;
             }
 
-            /* Clamp size to 64 MiB */
-            const uint32_t map_size = 0x04000000u;
             if (size_bus_len >= 2) {
                 ranges[addr_bus_len + addr_cpu_len + size_bus_len - 2] = 0;
             }
-            ranges[addr_bus_len + addr_cpu_len + size_bus_len - 1] = BE32(map_size);
+            ranges[addr_bus_len + addr_cpu_len + size_bus_len - 1] = BE32(pcie_window_size);
 
-            /* Map into low virtual 0xF2xxxxxx area - it must fit below 0xff00xxxx which is Zorro3 config space */
-            if (*start_map + (map_size >> 21) >= 0xff0 / 2)
+            virt = addressSpaceAlloc(pcie_window_size, pcie->on_name);
+            if (virt == 0)
             {
                 kprintf("[PCIE] FATAL: Out of low-virt address space for PCIe MMIO!\n");
                 break;
             }
 
-            uintptr_t virt = (uintptr_t)(*start_map << 21);
-            *start_map += map_size >> 21;
-            kprintf("[PCIE] Next low-virt addr: %08x\n", (*start_map) << 21);
-
-            mmu_map(phys, virt, (uintptr_t)map_size,
+            mmu_map(phys, virt, (uintptr_t)pcie_window_size,
                     MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
 
             kprintf("[PCIE] MMIO: phys=%08x%08x virt=%08x size=%08x\n",
-                    (uint32_t)(phys >> 32), (uint32_t)phys, (uint32_t)virt, (uint32_t)map_size);
+                    (uint32_t)(phys >> 32), (uint32_t)phys, (uint32_t)virt, (uint32_t)pcie_window_size);
 
             /* Expose phys/virt/size as emu68-specific properties for the guest */
             uint32_t buf64[2];
@@ -598,7 +660,7 @@ static void map_pcie_mmio_window(uint32_t *start_map)
             buf64[0] = BE32(virt);
             dt_add_property(pcie, "emu68,pci-mmio-virt", buf64, sizeof(buf64[0]));
 
-            buf64[0] = BE32(map_size);
+            buf64[0] = BE32(pcie_window_size);
             dt_add_property(pcie, "emu68,pci-mmio-size", buf64, sizeof(buf64[0]));
 
             /* Only adjust/map the first non-prefetchable mem32 window */
@@ -612,15 +674,19 @@ static void map_pcie_mmio_window(uint32_t *start_map)
 
 void platform_init()
 {
-    uint32_t start_map = 0xf20 / 2;
+    /* 
+        Compatibility fix - the first address mapping is enforced at 0xf2000000 base,
+        because way too many drivers depend on that - it shall change in future though.
+    */
+    first_map = true;
 
     /*
         Prepare mapping for peripherals. Use and update the data from device tree here
         All peripherals are mapped in the lower 4G address space so that they can be
         accessed from m68k.
     */
-    map_peripheral_ranges("/soc", &start_map);
-    map_peripheral_ranges("/scb", &start_map);
+    map_peripheral_ranges("/soc");
+    map_peripheral_ranges("/scb");
 
     /* 
         Map PCIe MMIO window if PCIe is present.
@@ -629,7 +695,7 @@ void platform_init()
         The mapping in ranges remains using physical address.
         The PCIe driver needs both the physical and virtual address.
     */
-    map_pcie_mmio_window(&start_map);
+    map_pcie_mmio_window();
 }
 
 void platform_post_init()
@@ -1030,6 +1096,343 @@ static void usleep(uint64_t delta)
     } while (t2 < t1);
 }
 
+// Devices without a status are enabled
+static bool isEnabled(of_node_t* node)
+{
+    of_property_t* p = dt_find_property(node, "status");
+
+    return !p || !p->op_value || !strcmp(p->op_value, "okay") || !strcmp(p->op_value, "ok");
+}
+
+// Find the first enabled node compatible with the given name, among the given one, its siblings and their children
+static of_node_t* findCompatible(of_node_t* node, const char* name)
+{
+    for (; node; node = node->on_next) {
+        if (dt_is_compatible(node, name) && isEnabled(node)) {
+            return node;
+        }
+
+        of_node_t* child = findCompatible(node->on_children, name);
+        if (child) {
+            return child;
+        }
+    }
+
+    return NULL;
+}
+
+// Get the address of the registers of a device, as mapped by map_peripheral_ranges().
+// Returns 0 if the board does not have such a device
+static uintptr_t findRegisters(const char* compatible, of_node_t** node)
+{
+    static const char* const BUSES[] = { "/soc", "/scb" };
+    of_node_t* e = findCompatible(dt_find_node("/"), compatible);
+    of_property_t* reg = e ? dt_find_property(e, "reg") : NULL;
+
+    if (node) {
+        *node = e;
+    }
+
+    if (!reg) {
+        return 0;
+    }
+
+    const int addr_len = dt_get_property_value_u32(e->on_parent, "#address-cells", 1, FALSE);
+    const uint64_t addr = read_cells(reg->op_value, addr_len);
+
+    for (int i = 0; i < 2; i++) {
+        of_node_t* bus = dt_find_node(BUSES[i]);
+        of_property_t* p = bus ? dt_find_property(bus, "ranges") : NULL;
+
+        if (!p) {
+            continue;
+        }
+
+        const int addr_cpu_len = dt_get_property_value_u32(bus->on_parent, "#address-cells", 1, FALSE);
+        const int addr_bus_len = dt_get_property_value_u32(bus, "#address-cells", 1, TRUE);
+        const int size_bus_len = dt_get_property_value_u32(bus, "#size-cells", 1, TRUE);
+        const int entry_len = addr_bus_len + addr_cpu_len + size_bus_len;
+        const uint32_t* range = p->op_value;
+
+        for (int len = p->op_length; len > 0; len -= sizeof(uint32_t) * entry_len, range += entry_len) {
+            const uint64_t addr_bus = read_cells(range, addr_bus_len);
+            const uint64_t addr_virt = read_cells(range + addr_bus_len, addr_cpu_len);
+            const uint64_t size = read_cells(range + addr_bus_len + addr_cpu_len, size_bus_len);
+
+            // map_peripheral_ranges() leaves the identity mapping of /scb as it was
+            if (addr >= addr_bus && addr - addr_bus < size && addr_virt >= 0xf0000000 && addr_virt <= 0xffffffff
+                && addr_bus != addr_virt) {
+                return addr_virt + (addr - addr_bus);
+            }
+        }
+    }
+
+    return 0;
+}
+
+// Wait up to 20 ms for the masked bits of a register
+static void waitRegister(uintptr_t reg, uint32_t mask, uint32_t value, const char* what)
+{
+    for (int i = 0; i < 2000; i++) {
+        if ((rd32le(reg) & mask) == value) {
+            return;
+        }
+        usleep(10);
+    }
+
+    kprintf("[RESET] %s: timeout, %08x\n", what, rd32le(reg));
+}
+
+#define PCIE_RGR1_SW_INIT_1     0x9210
+#define PCIE_SW_INIT_PERST      1
+#define PCIE_SW_INIT_BRIDGE     2
+
+// The bridge and everything behind it (USB on Pi 4) go to reset; a driver takes both bits away again.
+// No other register is touched, they are not accessible while the bridge is in reset
+static void resetPcie()
+{
+    const uintptr_t base = findRegisters("brcm,bcm2711-pcie", NULL);
+
+    if (base) {
+        wr32le(base + PCIE_RGR1_SW_INIT_1, rd32le(base + PCIE_RGR1_SW_INIT_1) | PCIE_SW_INIT_PERST);
+        usleep(100);
+        wr32le(base + PCIE_RGR1_SW_INIT_1, rd32le(base + PCIE_RGR1_SW_INIT_1) | PCIE_SW_INIT_BRIDGE);
+        kprintf("[RESET] PCIe at %08x\n", (uint32_t)base);
+    }
+}
+
+#define GENET_SYS_RBUF_FLUSH_CTRL   0x0008
+#define GENET_SYS_RBUF_FLUSH        2
+#define GENET_INTRL2_0              0x0200
+#define GENET_INTRL2_1              0x0240
+#define GENET_INTRL2_CLEAR          0x08
+#define GENET_INTRL2_MASK_SET       0x10
+#define GENET_UMAC_CMD              0x0808
+#define GENET_UMAC_MAC0             0x080c
+#define GENET_UMAC_MAC1             0x0810
+#define GENET_RDMA_CTRL             0x3044
+#define GENET_RDMA_STATUS           0x3048
+#define GENET_TDMA_CTRL             0x5044
+#define GENET_TDMA_STATUS           0x5048
+#define GENET_DMA_EN                1
+#define GENET_DMA_DISABLED          1
+#define GENET_CMD_RX_EN             2
+#define GENET_CMD_SW_RESET          (1 << 13)
+#define GENET_CMD_LCL_LOOP_EN       (1 << 15)
+
+// Ethernet: receiver and both DMA rings stopped, interrupts masked, MAC reset
+static void resetGenet()
+{
+    const uintptr_t base = findRegisters("brcm,bcm2711-genet-v5", NULL);
+
+    if (!base) {
+        return;
+    }
+
+    // The firmware has put the address of the board there, the reset would lose it
+    const uint32_t mac0 = rd32le(base + GENET_UMAC_MAC0);
+    const uint32_t mac1 = rd32le(base + GENET_UMAC_MAC1);
+
+    wr32le(base + GENET_UMAC_CMD, rd32le(base + GENET_UMAC_CMD) & ~GENET_CMD_RX_EN);
+
+    if (rd32le(base + GENET_TDMA_CTRL) & GENET_DMA_EN) {
+        wr32le(base + GENET_TDMA_CTRL, rd32le(base + GENET_TDMA_CTRL) & ~GENET_DMA_EN);
+        waitRegister(base + GENET_TDMA_STATUS, GENET_DMA_DISABLED, GENET_DMA_DISABLED, "GENET TX DMA");
+    }
+
+    if (rd32le(base + GENET_RDMA_CTRL) & GENET_DMA_EN) {
+        wr32le(base + GENET_RDMA_CTRL, rd32le(base + GENET_RDMA_CTRL) & ~GENET_DMA_EN);
+        waitRegister(base + GENET_RDMA_STATUS, GENET_DMA_DISABLED, GENET_DMA_DISABLED, "GENET RX DMA");
+    }
+
+    wr32le(base + GENET_INTRL2_0 + GENET_INTRL2_MASK_SET, 0xffffffff);
+    wr32le(base + GENET_INTRL2_0 + GENET_INTRL2_CLEAR, 0xffffffff);
+    wr32le(base + GENET_INTRL2_1 + GENET_INTRL2_MASK_SET, 0xffffffff);
+    wr32le(base + GENET_INTRL2_1 + GENET_INTRL2_CLEAR, 0xffffffff);
+
+    wr32le(base + GENET_SYS_RBUF_FLUSH_CTRL, rd32le(base + GENET_SYS_RBUF_FLUSH_CTRL) | GENET_SYS_RBUF_FLUSH);
+    usleep(10);
+    wr32le(base + GENET_SYS_RBUF_FLUSH_CTRL, 0);
+    usleep(10);
+    wr32le(base + GENET_UMAC_CMD, GENET_CMD_SW_RESET | GENET_CMD_LCL_LOOP_EN);
+    usleep(2);
+    wr32le(base + GENET_UMAC_CMD, 0);
+
+    wr32le(base + GENET_UMAC_MAC0, mac0);
+    wr32le(base + GENET_UMAC_MAC1, mac1);
+    kprintf("[RESET] GENET at %08x\n", (uint32_t)base);
+}
+
+#define SDHCI_CONTROL1          0x2c
+#define SDHCI_CONTROL1_SRST_HC  (1 << 24)
+
+// SD card on Pi 4 (eMMC2), WiFi on all boards (SDHCI): software reset of the whole host controller
+static void resetSdhci(const char* compatible, const char* name)
+{
+    const uintptr_t base = findRegisters(compatible, NULL);
+
+    if (base) {
+        wr32le(base + SDHCI_CONTROL1, rd32le(base + SDHCI_CONTROL1) | SDHCI_CONTROL1_SRST_HC);
+        waitRegister(base + SDHCI_CONTROL1, SDHCI_CONTROL1_SRST_HC, 0, name);
+        kprintf("[RESET] %s at %08x\n", name, (uint32_t)base);
+    }
+}
+
+#define SDHOST_SDCMD            0x00
+#define SDHOST_SDARG            0x04
+#define SDHOST_SDTOUT           0x08
+#define SDHOST_SDCDIV           0x0c
+#define SDHOST_SDHSTS           0x20
+#define SDHOST_SDVDD            0x30
+#define SDHOST_SDHCFG           0x38
+#define SDHOST_SDHBCT           0x3c
+#define SDHOST_SDHBLC           0x50
+#define SDHOST_SDTOUT_DEFAULT   0x00f00000
+#define SDHOST_SDCDIV_SLOWEST   0x7ff
+#define SDHOST_SDHSTS_CLEAR     0x7f8
+
+// SD card on Pi 3: there is no reset bit. The registers get their defaults while the controller is switched off
+static void resetSdhost()
+{
+    const uintptr_t base = findRegisters("brcm,bcm2835-sdhost", NULL);
+
+    if (base) {
+        wr32le(base + SDHOST_SDVDD, 0);
+        wr32le(base + SDHOST_SDCMD, 0);
+        wr32le(base + SDHOST_SDARG, 0);
+        wr32le(base + SDHOST_SDTOUT, SDHOST_SDTOUT_DEFAULT);
+        wr32le(base + SDHOST_SDCDIV, SDHOST_SDCDIV_SLOWEST);
+        wr32le(base + SDHOST_SDHSTS, SDHOST_SDHSTS_CLEAR);
+        wr32le(base + SDHOST_SDHCFG, 0);
+        wr32le(base + SDHOST_SDHBCT, 0);
+        wr32le(base + SDHOST_SDHBLC, 0);
+        usleep(20000);
+        wr32le(base + SDHOST_SDVDD, 1);
+        usleep(20000);
+        kprintf("[RESET] SDHOST at %08x\n", (uint32_t)base);
+    }
+}
+
+#define ARMCTRL_FIQ_CONTROL     0x0c
+#define ARMCTRL_DISABLE_IRQS_1  0x1c
+#define ARMCTRL_DISABLE_IRQS_2  0x20
+#define ARMCTRL_DISABLE_BASIC   0x24
+
+// Interrupt controller of Pi 3, which has no GIC: all sources disabled
+static void resetArmctrl()
+{
+    const uintptr_t base = findRegisters("brcm,bcm2836-armctrl-ic", NULL);
+
+    if (base) {
+        wr32le(base + ARMCTRL_FIQ_CONTROL, 0);
+        wr32le(base + ARMCTRL_DISABLE_IRQS_1, 0xffffffff);
+        wr32le(base + ARMCTRL_DISABLE_IRQS_2, 0xffffffff);
+        wr32le(base + ARMCTRL_DISABLE_BASIC, 0xffffffff);
+        kprintf("[RESET] Interrupt controller at %08x\n", (uint32_t)base);
+    }
+}
+
+#define POWER_DEVICE_USB        3
+#define DWC2_GAHBCFG            0x008
+#define DWC2_GRSTCTL            0x010
+#define DWC2_GINTMSK            0x018
+#define DWC2_GRSTCTL_CSFTRST    1
+#define DWC2_GRSTCTL_AHBIDLE    0x80000000
+
+// USB of Pi 3, with Ethernet behind it on some boards: interrupts and DMA off, then core reset.
+// The registers are accessible only if somebody has switched the USB power domain on
+static void resetDwc2()
+{
+    const uintptr_t base = findRegisters("brcm,bcm2708-usb", NULL);
+
+    if (base && get_power_state(POWER_DEVICE_USB)) {
+        wr32le(base + DWC2_GINTMSK, 0);
+        wr32le(base + DWC2_GAHBCFG, 0);
+        waitRegister(base + DWC2_GRSTCTL, DWC2_GRSTCTL_AHBIDLE, DWC2_GRSTCTL_AHBIDLE, "USB idle");
+        wr32le(base + DWC2_GRSTCTL, DWC2_GRSTCTL_CSFTRST);
+        waitRegister(base + DWC2_GRSTCTL, DWC2_GRSTCTL_CSFTRST, 0, "USB reset");
+        kprintf("[RESET] USB at %08x\n", (uint32_t)base);
+    }
+}
+
+#define DMA_CHANNEL_SIZE        0x100
+#define DMA_CHANNELS            11      // on Pi 4, Pi 3 has more of them
+#define DMA4_CHANNELS           4
+#define DMA_CS                  0x00
+#define DMA_CS_ACTIVE           1
+#define DMA_CS_WAITING_WRITES   (1 << 6)
+#define DMA_CS_RESET            0x80000000
+#define DMA4_CS_HALT            0x80000000
+
+// DMA: only the channels that the firmware leaves to the ARM side
+static void resetDma()
+{
+    of_node_t* node;
+    uintptr_t base = findRegisters("brcm,bcm2835-dma", &node);
+
+    if (base) {
+        const uint32_t mask = dt_get_property_value_u32(node, "brcm,dma-channel-mask", 0, FALSE);
+        const int addr_len = dt_get_property_value_u32(node->on_parent, "#address-cells", 1, FALSE);
+        const uint32_t* reg = dt_find_property(node, "reg")->op_value;
+        const int channels = BE32(reg[addr_len]) / DMA_CHANNEL_SIZE;
+
+        for (int channel = 0; channel < channels; channel++) {
+            const uintptr_t cs = base + DMA_CHANNEL_SIZE * channel + DMA_CS;
+
+            if (!(mask & (1 << channel))) {
+                continue;
+            }
+
+            if (rd32le(cs) & DMA_CS_ACTIVE) {
+                kprintf("[RESET] DMA channel %d was active\n", channel);
+                wr32le(cs, rd32le(cs) & ~DMA_CS_ACTIVE);
+                waitRegister(cs, DMA_CS_WAITING_WRITES, 0, "DMA");
+            }
+
+            wr32le(cs, DMA_CS_RESET);
+        }
+
+        kprintf("[RESET] DMA at %08x, channels %04x\n", (uint32_t)base, mask);
+    }
+
+    // The registers of this node start with channel 11, its mask with channel 0
+    base = findRegisters("brcm,bcm2711-dma", &node);
+
+    if (base) {
+        const uint32_t mask = dt_get_property_value_u32(node, "brcm,dma-channel-mask", 0, FALSE);
+
+        for (int channel = DMA_CHANNELS; channel < DMA_CHANNELS + DMA4_CHANNELS; channel++) {
+            const uintptr_t cs = base + DMA_CHANNEL_SIZE * (channel - DMA_CHANNELS) + DMA_CS;
+
+            if ((mask & (1 << channel)) && (rd32le(cs) & DMA_CS_ACTIVE)) {
+                kprintf("[RESET] DMA4 channel %d was active\n", channel);
+                wr32le(cs, DMA4_CS_HALT);
+                waitRegister(cs, DMA4_CS_HALT | DMA_CS_ACTIVE, 0, "DMA4");
+            }
+        }
+
+        kprintf("[RESET] DMA4 at %08x, channels %04x\n", (uint32_t)base, mask);
+    }
+}
+
+// The m68k RESET instruction: whatever could still write to RAM or raise an interrupt is stopped, for the system
+// that starts next. Devices are left in their default state, the drivers set them up. The display goes back to the
+// frame buffer
+void platform_reset_peripherals()
+{
+    resetArmctrl();
+    resetPcie();
+    resetGenet();
+    resetDwc2();
+    resetDma();
+    resetSdhci("brcm,bcm2711-emmc2", "eMMC2");
+    resetSdhci("brcm,bcm2835-sdhci", "SDHCI");
+    resetSdhost();
+
+    struct Size sz = get_display_size();
+    init_display(sz, NULL, NULL);
+}
+
 void setup_csiclk()
 {
     *(volatile uint32_t *)(ARM_CM_CAM1CTL) = LE32(ARM_CM_PASSWD | (1 << 5));
@@ -1254,15 +1657,18 @@ void platform_report_stealth()
 
         /* Get the logo height for stealth mode. Assume PiStorm */
         uint32_t logo_h = 10;
-        logo_h += (logo_emu68[2] << 8) + logo_emu68[3];
-        logo_h += logo_pistorm[2] << 8 | logo_pistorm[3];
+        logo_h += rle_logo_height(logo_emu68);
+        logo_h += rle_logo_height(logo_pistorm);
 
         uint32_t start_y = (sz.height + logo_h) / 2;
         
-        text_y = start_y / 16;
+        /* start_y is the bottom edge of the logo block; round up so the text row starts below it */
+        text_y = (start_y + 15) / 16;
         text_x = (sz.width - 20 * 8) / 16;
 
-        kprintf_pc(__putc, NULL, "!!! STEALTH MODE !!!");
+        kprintf("[BOOT] Stealth text at column %d, row %d (logo_h %d, display %dx%d)\n", text_x, text_y, logo_h, sz.width, sz.height);
+
+        puts("!!! STEALTH MODE !!!");
 
         text_x = last_x;
         text_y = last_y;

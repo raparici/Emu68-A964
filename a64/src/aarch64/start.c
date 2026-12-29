@@ -14,7 +14,7 @@
 #include "A64.h"
 #include "config.h"
 #include "support.h"
-#include "mmu.h"
+#include <emu68/aarch64/mmu.h>
 #include "tlsf.h"
 #include "devicetree.h"
 #include "M68k.h"
@@ -32,6 +32,7 @@
 #include "spinlock.h"
 #include "intc.h"
 #include "globals.h"
+#include "address_space.h"
 #ifdef PISTORM_ANY_MODEL
 #include "ps_protocol.h"
 #endif
@@ -68,7 +69,9 @@ __asm__("   .section .startup           \n"
 ".align 5                           \n"
 
 "_start:                            \n"
-"       mrs     x9, MPIDR_EL1       \n" /* Non BSP cores should be sleeping, but put them to sleep if case they were not */
+"       mrs     x9, MPIDR_EL1       \n" /* Non BSP cores should be sleeping (Aff0 on A53/A72, Aff1 on A76) */
+"       lsr     x10, x9, #8         \n"
+"       orr     x9, x9, x10         \n"
 "       ands    x9, x9, #3          \n"
 "       b.eq    2f                  \n"
 "1:     wfe                         \n"
@@ -99,7 +102,7 @@ __asm__("   .section .startup           \n"
 "2:                                 \n"
 
 "       adrp    x16, mmu_user_L1    \n" /* x16 - address of user's L1 map */
-"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_UNCACHED|MMU_PAGE) "\n" /* initial setup: 1:1 uncached for first 4GB */
+"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_UNCACHED|A64_MMU_BLOCK) "\n" /* initial setup: 1:1 uncached for first 4GB */
 "       mov     x10, #0x40000000    \n"
 "       str     x9, [x16, #0]       \n"
 "       add     x9, x9, x10         \n"
@@ -115,17 +118,31 @@ __asm__("   .section .startup           \n"
 "       orr     x9, x17, #3         \n" /* valid + page table */
 "       str     x9, [x16]           \n" /* Entry 0 of the L1 kernel map points to L2 map now */
 
-"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|MMU_PAGE) "\n" /* Prepare 1:1 cached map of the address space from 0x0 at 0xffffff9000000000 (first 320GB) */
+"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|A64_MMU_BLOCK) "\n"
+#ifdef BCM2712
+"       mov     x18, 16             \n" /* Map only 16GB DRAM cached so >=0x10_0000_0000 MMIO is never cached */
+#else
 "       mov     x18, 320            \n"
+#endif
 "       add     x19, x16, #64*8     \n"
 "1:     str     x9, [x19], #8       \n"
 "       add     x9, x9, x10         \n"
 "       sub     x18, x18, #1        \n"
 "       cbnz    x18, 1b             \n"
+#ifdef BCM2712
+"       ldr     x9, =(0x1000000000 | " xstr(MMU_ACCESS|MMU_ATTR_DEVICE|A64_MMU_BLOCK) ")\n"
+"       str     x9, [x16, #128*8]   \n" /* 0xffffffa000000000 -> PA 0x10_0000_0000 (BCM2712 SoC 1GB) */
+"       add     x9, x9, x10         \n"
+"       str     x9, [x16, #129*8]   \n" /* 0xffffffa040000000 -> PA 0x10_4000_0000 (BCM2712 Mbox/AON 1GB) */
+"       ldr     x9, =(0x1F00000000 | " xstr(MMU_ACCESS|MMU_ATTR_DEVICE|A64_MMU_BLOCK) ")\n"
+"       str     x9, [x16, #188*8]   \n" /* 0xffffffaf00000000 -> PA 0x1F_0000_0000 (RP1 PCIe2 BARs 1GB) */
+"       mov     x9, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_UNCACHED|A64_MMU_BLOCK) "\n"
+"       str     x9, [x16, #192*8]   \n" /* 0xffffffb000000000 -> PA 0x00_0000_0000 (Uncached DMA/SWD 1GB) */
+#endif
 
 "       adrp    x16, _boot          \n" /* x16 - address of our kernel + offset */
 "       and     x16, x16, #~((1 << 21) - 1) \n" /* get the 2MB page */
-"       movk    x16, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|MMU_PAGE) "\n" /* set page attributes */
+"       movk    x16, #" xstr(MMU_ISHARE|MMU_ACCESS|MMU_ATTR_CACHED|A64_MMU_BLOCK) "\n" /* set page attributes */
 "       mov     x9, #" xstr(KERNEL_SYS_PAGES) "\n" /* Enable all pages used by the kernel */
 "1:     str     x16, [x17], #8      \n" /* Store pages in the L2 map */
 "       add     x16, x16, #0x200000 \n" /* Advance phys address by 2MB */
@@ -145,11 +162,10 @@ __asm__("   .section .startup           \n"
 "       ic      IALLU               \n" /* Invalidate entire instruction cache */
 "       isb     sy                  \n"
 
-                                        /* Attr0 - write-back cacheable RAM, Attr1 - device, Attr2 - non-cacheable, Attr3 - write-through */
-"       ldr     x10, =" xstr(MMU_ATTR_ENTRIES) "\n"
+"       ldr     x10, =" xstr(A64_MMU_MAIR_EL1) "\n"
 "       msr     MAIR_EL1, x10       \n" /* Set memory attributes */
 
-"       ldr     x10, =0x1b5193519   \n" /* Upper and lower enabled, both 39bit in size, 36bit IPS */
+"       ldr     x10, =0x2b5193519   \n" /* Upper and lower enabled, both 39bit in size, 40bit IPS (1TB PA) */
 "       msr     TCR_EL1, x10        \n"
 
 "       adrp    x10, mmu_user_L1    \n" /* Load table pointers for low and high memory regions */
@@ -341,9 +357,7 @@ __asm__(
 "       b.eq    _sec_leave_EL2      \n" /* In case of EL2 or EL3 switch back to EL1 */
 "       b.gt    _sec_leave_EL3      \n"
 "_sec_continue_boot:                \n"
-
-"       adrp    x9, temp_stack      \n" /* Set up stack */
-"       add     x9, x9, #:lo12:temp_stack\n"
+"       ldr     x9, =temp_stack     \n" /* Set up stack */
 "       ldr     x9, [x9]            \n"
 "       mov     sp, x9              \n"
 
@@ -381,29 +395,31 @@ __asm__(
 "       msr     CNTHCTL_EL2, x10    \n"
 "       mov     x10, #0x80000000    \n" /* EL1 is AArch64 */
 "       msr     HCR_EL2, x10        \n"
-"       ldr     x10, =_sec_continue_boot  \n" /* Fallback to continue_boot in EL1 */
+"       ldr     x10, =_sec_continue_boot \n" /* Continue in EL1 at the virtual address, no 1:1 map needed */
 "       msr     ELR_EL2, x10        \n"
 "       ldr     w10, =0x000003c5    \n"
 "       msr     SPSR_EL2, x10       \n"
 
-"       mov     x10, #0x00300000    \n" /* Enable signle and double VFP coprocessors in EL1 and EL0 */
+/* Prepare EL1 completely while still in EL2, so that eret enters EL1 with the MMU already on */
+
+"       mov     x10, #0x00300000    \n" /* Enable single and double VFP coprocessors in EL1 and EL0 */
 "       msr     CPACR_EL1, x10      \n"
-                                        /* Attr0 - write-back cacheable RAM, Attr1 - device, Attr2 - non-cacheable */
-"       ldr     x10, =" xstr(MMU_ATTR_ENTRIES) "\n"
+"       ldr     x10, =" xstr(A64_MMU_MAIR_EL1) "\n"
 "       msr     MAIR_EL1, x10       \n" /* Set memory attributes */
-
-"       ldr     x10, =0x1b5193519    \n" /* Upper and lower enabled, both 39bit in size, 36bit IPS */
+"       ldr     x10, =0x2b5193519   \n" /* Upper and lower enabled, both 39bit in size, 40bit IPS (1TB PA) */
 "       msr     TCR_EL1, x10        \n"
-
 "       adrp    x10, mmu_user_L1    \n" /* Load table pointers for low and high memory regions */
 "       msr     TTBR0_EL1, x10      \n"
 "       adrp    x10, mmu_kernel_L1  \n"
 "       msr     TTBR1_EL1, x10      \n"
-
+"       isb     sy                  \n"
+"       ic      IALLU               \n"
+"       tlbi    VMALLE1             \n"
+"       dsb     sy                  \n"
+"       isb     sy                  \n"
 "       mrs     x10, SCTLR_EL1      \n"
 "       orr     x10, x10, #1        \n"
 "       msr     SCTLR_EL1, x10      \n"
-
 "       eret                        \n"
 "       .ltorg                      \n"
 );
@@ -422,16 +438,16 @@ void secondary_boot(void)
 
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
-    cpu_id &= 3;
+    cpu_id = ((cpu_id >> 8) | cpu_id) & 3;
     
     /* Enable caches and cache maintenance instructions from EL0 */
     __asm__ volatile("mrs %0, SCTLR_EL1":"=r"(tmp));
     tmp |= (1 << 2) | (1 << 12);    // Enable D and I caches
     tmp |= (1 << 26);               // Enable Cache clear instructions from EL0
     tmp &= ~0x18;                   // Disable stack alignment check
-    __asm__ volatile("msr SCTLR_EL1, %0"::"r"(tmp));
+    __asm__ volatile("msr SCTLR_EL1, %0; isb"::"r"(tmp));
 
-    __asm__ volatile("msr VBAR_EL1, %0"::"r"((uintptr_t)&__vectors_start));
+    __asm__ volatile("msr VBAR_EL1, %0; isb"::"r"((uintptr_t)&__vectors_start));
 
     __asm__ volatile("mrs %0, CNTFRQ_EL0":"=r"(tmp));
 
@@ -451,6 +467,7 @@ void secondary_boot(void)
             if (dt_find_property(e, "async-log"))
             {
                 async_log = 1;
+                asm volatile("dsb ishst");
             }
         }
     }
@@ -459,6 +476,19 @@ void secondary_boot(void)
         extern void InitPPC();
         InitPPC();
     }
+
+#if defined(PISTORM_CLASSIC) && PISTORM_WRITE_BUFFER
+    /*
+        Write buffer core: core 3 without the PPC, otherwise core 1 if the async log
+        does not use it. With neither free, the write buffer stays off and all writes
+        go directly to the bus. wb_init() allocates from the shared heap, so it runs
+        while boot_lock is held.
+    */
+    int wb_core = (cpu_id == 3 && !globals.ppc_enable) ||
+                  (cpu_id == 1 && globals.ppc_enable && !async_log);
+    if (wb_core)
+        wb_init();
+#endif
 
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
 
@@ -470,13 +500,20 @@ void secondary_boot(void)
 #ifdef PISTORM_ANY_MODEL
     if (cpu_id == 1)
     {
-        if (async_log)
+        kprintf("[BOOT] Starting async logger on CPU%d\n", cpu_id);
+        if (async_log) {
             serial_writer();
+        }
     }
     else if (cpu_id == 2)
     {
         ps_housekeeper();
     }
+
+#if defined(PISTORM_CLASSIC) && PISTORM_WRITE_BUFFER
+    if (wb_core)
+        wb_task();
+#endif
 #else
     (void)async_log;
 #endif
@@ -599,6 +636,20 @@ void parse_cmdline(const char *cmdline)
 }
 #endif
 
+/*
+    JIT cache size given by user, in megabytes. The memory is taken from the top of RAM and the kernel is
+    moved right below, it has to stay 2MB aligned. The minimum is 4MB, since a single unit can take up to 1MB.
+*/
+static void fix_jit_size(of_property_t *p)
+{
+    uint32_t *size = p->op_value;
+
+    if (*size < 4)
+        *size = 4;
+    else
+        *size = (*size + 1) & ~1;
+}
+
 void make_emu68_node()
 {
     struct of_node *e = dt_find_node("/emu68");
@@ -627,11 +678,19 @@ void make_emu68_node()
         uint32_t size = KERNEL_JIT_PAGES * 2;
         dt_add_property(e, "m68k-jit-size", &size, 4);
     }
+    else
+    {
+        fix_jit_size(dt_find_property(e, "m68k-jit-size"));
+    }
 
     if (!dt_find_property(e, "ppc-jit-size"))
     {
         uint32_t size = KERNEL_JIT_PAGES * 2;
         dt_add_property(e, "ppc-jit-size", &size, 4);
+    }
+    else
+    {
+        fix_jit_size(dt_find_property(e, "ppc-jit-size"));
     }
 
     /* Create vc4-mem property if it doesn't exist */
@@ -652,6 +711,32 @@ void make_emu68_node()
         } else {
             reg[1] = (reg[1] + 0x001FFFFF) & ~0x001FFFFF; /* Round up to nearest 2MB */
         }
+    }
+
+
+    /* Create vc4-mem property if it doesn't exist */
+    if (!dt_find_property(e, "pcie-window-size"))
+    {
+        uint32_t sz = 0x04000000;
+        dt_add_property(e, "pcie-window-size", &sz, sizeof(sz));
+    }
+    else
+    {
+        /* vc4-mem property exists, user passed the requested size in megabytes */
+        uint32_t *sz = (uint32_t*)dt_find_property(e, "pcie-window-size")->op_value;
+        
+        /* If user-specified size is below 1024, it is in megabytes */
+        if (*sz <= 1024) {
+            *sz = *sz << 20;
+        }
+
+        /* If user-specified size is lower than 64MB, make it 64MB now */
+        if (*sz < 0x04000000) {
+            *sz = 0x04000000;
+        }
+
+        /* Round up the size to 2MB page size boundary */
+        *sz = (*sz + 0x001FFFFF) & ~0x001FFFFF;
     }
 
     /*
@@ -684,8 +769,10 @@ void make_emu68_node()
     globals.zorro_disable = !!dt_find_property(e, "disable-zorro");
     globals.fpu_disable = !!dt_find_property(e, "disable-fpu");
     globals.fast_page_zero = !!dt_find_property(e, "fast-page-zero");
+    globals.soft_reset = !!dt_find_property(e, "soft-reset");
 
-    bool is_bcm2711 = !!dt_find_node("/scb");
+    const bool is_bcm2711 = dt_is_compatible(dt_find_node(NULL), "brcm,bcm2711");
+    const bool is_bcm2712 = dt_is_compatible(dt_find_node(NULL), "brcm,bcm2712");
 
     /* If /emu68/brcm-emmc does not exist yet (was not loaded from overlay) create it now with sane defaults */
     if ((e = dt_find_node("/emu68/brcm-emmc")) == NULL)
@@ -697,8 +784,8 @@ void make_emu68_node()
         uint32_t access = 1;
         uint32_t verbose = 0;
 
-        /* If not injected by user, make brcm-emmc enabled on bcm2711 (Pi4, CM4, Pi400), disabled otherwise */
-        if (is_bcm2711)
+        /* If not injected by user, make brcm-emmc enabled on bcm2711 (Pi4) / bcm2712 (Pi5), disabled otherwise */
+        if (is_bcm2711 || is_bcm2712)
         {
             dt_add_property(e, "status", "okay", 5);
         }
@@ -712,6 +799,22 @@ void make_emu68_node()
         dt_add_property(e, "verbose", &verbose, 4);
     }
 
+#ifdef BCM2712
+    if (e != NULL)
+    {
+        if (dt_find_property(e, "mmio-base") == NULL)
+        {
+            uint32_t mmio_base = 0xF2FFF000u;
+            dt_add_property(e, "mmio-base", &mmio_base, 4);
+        }
+        if (dt_find_property(e, "clock-frequency") == NULL)
+        {
+            uint32_t clk_hz = 200000000u;
+            dt_add_property(e, "clock-frequency", &clk_hz, 4);
+        }
+    }
+#endif
+
     /* If /emu68/brcm-sdhc does not exist yet (was not loaded from overlay) create it now with sane defaults */
     if ((e = dt_find_node("/emu68/brcm-sdhc")) == NULL)
     {
@@ -722,8 +825,8 @@ void make_emu68_node()
         uint32_t access = 1;
         uint32_t verbose = 0;
 
-        /* If not injected by user, make brcm-sdhc disabled on bcm2711 (Pi4, CM4, Pi400), enabled otherwise */
-        if (!is_bcm2711)
+        /* If not injected by user, make brcm-sdhc disabled on bcm2711 (Pi4) / bcm2712 (Pi5), enabled otherwise */
+        if (!is_bcm2711 && !is_bcm2712)
         {
             dt_add_property(e, "status", "okay", 5);
         }
@@ -825,47 +928,10 @@ void make_emu68_defaults_node()
     }
 }
 
-void __attribute__((weak)) platform_start_secondaries(void)
-{
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
-    kprintf("[BOOT] Waking up CPU 1\n");
-    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-    *(uint64_t *)0xffffff90000000e0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
-    clear_entire_dcache();
-
-    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e0), temp_stack);
-
-    __asm__ volatile("sev");
-
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
-
-    kprintf("[BOOT] Waking up CPU 2\n");
-    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-    *(uint64_t *)0xffffff90000000e8 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
-    clear_entire_dcache();
-
-    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e8), temp_stack);
-
-    __asm__ volatile("sev");
-
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
-
-    kprintf("[BOOT] Waking up CPU 3\n");
-    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-    *(uint64_t *)0xffffff90000000f0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
-    clear_entire_dcache();
-
-    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000f0), temp_stack);
-
-    __asm__ volatile("sev");
-
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
-
-    __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
-}
-
 void boot(void *dtree)
 {
+    extern uint32_t powerpc_rom_size;
+    extern uint32_t powerpc_stack_size;
     uintptr_t kernel_top_virt = ((uintptr_t)boot + (KERNEL_SYS_PAGES << 21)) & ~((1 << 21)-1);
     uintptr_t pool_size = kernel_top_virt - (uintptr_t)&__bootstrap_end;
     uint64_t tmp;
@@ -885,10 +951,22 @@ void boot(void *dtree)
     tmp |= (1 << 2) | (1 << 12);    // Enable D and I caches
     tmp |= (1 << 26);               // Enable Cache clear instructions from EL0
     tmp &= ~0x18;                   // Disable stack alignment check
-    __asm__ volatile("msr SCTLR_EL1, %0"::"r"(tmp));
+    __asm__ volatile("msr SCTLR_EL1, %0; isb"::"r"(tmp));
+
+#ifdef BCM2712
+    __asm__ volatile("msr VBAR_EL1, %0; isb"::"r"((uintptr_t)&__vectors_start));
+    {
+        extern void bcm2712_early_init(void);
+        bcm2712_early_init();
+        kprintf("[BOOT] Early Pi 5 VBAR_EL1=%p, dtree=%p, pool_size=%u KiB\n",
+                (void *)&__vectors_start, dtree, (unsigned)(pool_size / 1024));
+    }
+#endif
 
     globals.debug_port_addr = 0xdeadbeef;
     globals.putmsg_port_addr = 0xbfff04;
+
+    addressSpaceInit();
 
     /* Initialize tlsf */
     tlsf = tlsf_init_with_memory(&__bootstrap_end, pool_size);
@@ -908,6 +986,31 @@ void boot(void *dtree)
     /* Build and fix /emu68/defaults node in device tree */
     make_emu68_defaults_node();
 
+    const bool powerpc_enabled = !!dt_find_property(dt_find_node("/emu68"), "enable-ppc");
+
+    /* If PowerPC is enabled, make sure the area for PPC is pre-allocated */
+    if (powerpc_enabled) {
+        addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size, "PowerPC Stack");
+        addressSpaceAllocFixed(0xfff00000, powerpc_rom_size, "PowerPC Kernel");
+    }
+
+    addressSpaceAllocFixed(0xdeadbeef, 4, "Debug port");
+
+    /* 
+        On PiStorm targets (Amiga) pre-alloc holes for Zorro3 space, probably need the same for 
+        non-pistorm FPGA targets
+    */
+#ifdef PISTORM_ANY_MODEL
+    addressSpaceAllocFixed(0xff000000, 65536, "Zorro3 Config");
+
+    if (powerpc_enabled) {    
+        addressSpaceAllocFixed(0xff010000, 0xfff00000 - powerpc_stack_size - 0xff010000, "Reserved");
+        addressSpaceAllocFixed(0xfff00000 + powerpc_rom_size, 0x100000000ULL - 0xfff00000 - powerpc_rom_size, "Reserved");
+    } else {
+        addressSpaceAllocFixed(0xff010000, 0x100000000ULL - 0xff010000, "Reserved");
+    }
+#endif
+
     /*
         At this place we have local memory manager but no MMU set up yet. 
         Nevertheless, attempt to copy initrd image to safe location since it is not guarded in RAM
@@ -919,9 +1022,17 @@ void boot(void *dtree)
 
         if (p)
         {
-            image_start = (void*)(intptr_t)BE32(*(uint32_t*)p->op_value);
+            uint32_t *sv = (uint32_t *)p->op_value;
+            uintptr_t start_pa = (p->op_length == 8)
+                ? (((uintptr_t)BE32(sv[0]) << 32) | BE32(sv[1]))
+                : (uintptr_t)BE32(sv[0]);
+            image_start = (void *)start_pa;
             p = dt_find_property(e, "linux,initrd-end");
-            image_end = (void*)(intptr_t)BE32(*(uint32_t*)p->op_value);
+            uint32_t *ev = (uint32_t *)p->op_value;
+            uintptr_t end_pa = (p->op_length == 8)
+                ? (((uintptr_t)BE32(ev[0]) << 32) | BE32(ev[1]))
+                : (uintptr_t)BE32(ev[0]);
+            image_end = (void *)end_pa;
 
             initramfs_size = (uintptr_t)image_end - (uintptr_t)image_start;
             initramfs_loc = tlsf_malloc(tlsf, (initramfs_size + 3) & ~3);
@@ -931,13 +1042,20 @@ void boot(void *dtree)
         }
     }
 
+#ifdef BCM2712
+    {
+        extern void bcm2712_configure_memory_dt(void);
+        bcm2712_configure_memory_dt();
+    }
+#endif
+
     /* Prepare MMU */
     mmu_init();
 
     /* Setup platform (peripherals etc) */
     platform_init();
 
-#if defined(PISTORM)
+#if defined(PISTORM) && !defined(BCM2712)
     const uint8_t pistorm_model = pistorm_get_model();
     switch(pistorm_model)
     {
@@ -953,6 +1071,8 @@ void boot(void *dtree)
     }
 #elif defined(PISTORM_CLASSIC)
     dt_add_property(dt_find_node("/emu68"), "variant", "pistorm", sizeof("pistorm"));
+#elif defined(PISTORM) && defined(BCM2712)
+    dt_add_property(dt_find_node("/emu68"), "variant", "pistorm32lite", sizeof("pistorm32lite"));
 #endif
 
 #if defined(PISTORM_ANY_MODEL)
@@ -987,7 +1107,7 @@ void boot(void *dtree)
             libdeflate_free_decompressor(decomp);
         }
     }
-#if defined(PISTORM)
+#if defined(PISTORM) && !defined(BCM2712)
     else
     {
         #include "firmware_ps16.bin.gz.h"
@@ -1031,6 +1151,11 @@ void boot(void *dtree)
     }
     ps_efinix_setup(pistorm_model);
     ps_efinix_load(firmware_file, firmware_size);
+#elif defined(PISTORM) && defined(BCM2712)
+    {
+        extern void bcm2712_load_efinix_firmware(void *firmware_file, size_t firmware_size);
+        bcm2712_load_efinix_firmware(firmware_file, firmware_size);
+    }
 #endif
 #endif
 
@@ -1042,7 +1167,7 @@ void boot(void *dtree)
     /* Setup debug console on serial port */
     setup_serial();
 
-    kprintf("\033[2J[BOOT] Booting %s\n", bootstrapName);
+    kprintf("\033[2J\n[BOOT] Booting %s\n", bootstrapName);
     p = dt_find_property(dt_find_node("/"), "model");
     if (p) {
         kprintf("[BOOT] Machine: %s\n", p->op_value);
@@ -1110,8 +1235,13 @@ void boot(void *dtree)
                     sys_memory[block].mb_Base + sys_memory[block].mb_Size - 1, 
                     sys_memory[block].mb_Size >> 20);
             
+            /* 
+                Get the first allocated address in top 2G address space, subtract 2MB + 1 byte, 
+                then round to 2MB boundary - this way we create a memory hole, just in case... 
+            */
+            const uint32_t top_limit = (addressSpaceLowestAllocated() - 0x00200000 - 1) & 0xffe00000;
             
-            if (sys_memory[block].mb_Base < 0xf2000000)
+            if (sys_memory[block].mb_Base < top_limit)
             {
                 uint64_t size = sys_memory[block].mb_Size;
 
@@ -1124,9 +1254,9 @@ void boot(void *dtree)
                 }
                 else
                 {
-                    if (sys_memory[block].mb_Base + size > 0xf2000000)
+                    if (sys_memory[block].mb_Base + size > top_limit)
                     {
-                        size = 0xf2000000 - sys_memory[block].mb_Base;
+                        size = top_limit - sys_memory[block].mb_Base;
                     }
                 }
 
@@ -1157,6 +1287,13 @@ void boot(void *dtree)
 
         dt_add_property(e, "debug-port", &globals.debug_port_addr, 4);
         dt_add_property(e, "putmsg-addr", &globals.putmsg_port_addr, 4);
+
+#ifdef BCM2712
+        {
+            extern void bcm2712_map_mmio_and_dt(void);
+            bcm2712_map_mmio_and_dt();
+        }
+#endif
 
         if ((p = dt_find_property(dt_find_node("/emu68"), "vc4-mem"))) {
             uint32_t *reg = p->op_value;
@@ -1260,7 +1397,50 @@ void boot(void *dtree)
 
     intc_global_init();
 
-    platform_start_secondaries();
+#ifdef BCM2712
+    {
+        extern void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
+                                                  volatile uint64_t *temp_stack_ptr,
+                                                  void (*secondary_start)(void));
+        bcm2712_start_secondary_cores(&boot_lock, &temp_stack, _secondary_start);
+    }
+#else
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
+    kprintf("[BOOT] Waking up CPU 1\n");
+    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
+    *(uint64_t *)0xffffff90000000e0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
+    clear_entire_dcache();
+        
+    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e0), temp_stack);
+
+    __asm__ volatile("sev");
+
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+
+    kprintf("[BOOT] Waking up CPU 2\n");
+    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
+    *(uint64_t *)0xffffff90000000e8 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
+    clear_entire_dcache();
+        
+    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e8), temp_stack);
+
+    __asm__ volatile("sev");
+
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+
+    kprintf("[BOOT] Waking up CPU 3\n");
+    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
+    *(uint64_t *)0xffffff90000000f0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
+    clear_entire_dcache();
+        
+    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000f0), temp_stack);
+
+    __asm__ volatile("sev");
+
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+
+    __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
+#endif
 
     __asm__ volatile("msr VBAR_EL1, %0"::"r"((uintptr_t)&__vectors_start));
     kprintf("[BOOT] VBAR set to %p\n", (uintptr_t)&__vectors_start);
@@ -1713,6 +1893,134 @@ extern volatile unsigned char bus_lock;
 struct M68KState *__m68k_state;
 void MainLoop();
 
+#if EMU68_HOUSEKEEPER_STATS
+volatile uint64_t* m68k_counter_addr;
+#endif
+
+/* Set the JIT and debug controls to their defaults, or to the values requested in the device tree */
+static void M68K_SetDefaults(struct M68KState *ctx)
+{
+    of_node_t *node = NULL;
+
+    ctx->JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
+    ctx->JIT_CONTROL = (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
+    ctx->JIT_CONTROL2 = 0;
+
+    globals.debug = false;
+    globals.disasm = false;
+    globals.debug_not_implemented = false;
+
+    // Enable debug and disassemble if requested through overlay
+    if (dt_find_property(dt_find_node("/emu68/diag"), "enable-debug")) {
+        globals.debug = true;
+    }
+
+    if (dt_find_property(dt_find_node("/emu68/diag"), "enable-disassemble")) {
+        globals.disasm = true;
+    }
+
+    if (dt_find_property(dt_find_node("/emu68/diag"), "debug-not-implemented")) {
+        globals.debug_not_implemented = true;
+    }
+
+
+    /* Enable interpreter on start if requested through overlay */
+    node = dt_find_node("/emu68/defaults");
+    if (node)
+    {
+        if (dt_find_property(node, "enable-interpreter")) {
+            ctx->JIT_CONTROL |= JCCF_INTERPRETER;
+        }
+        if (dt_find_property(node, "enable-soft-cache-flush")) {
+            ctx->JIT_CONTROL |= JCCF_SOFT;
+        }
+        if (dt_find_property(node, "insn-count")) {
+            uint32_t val = dt_get_property_value_u32(node, "insn-count", 0, 0);
+            ctx->JIT_CONTROL = (ctx->JIT_CONTROL & ~(JCCB_INSN_DEPTH_MASK << JCCB_INSN_DEPTH))
+                               | (val << JCCB_INSN_DEPTH);
+        }
+        if (dt_find_property(node, "branch-inline-distance")) {
+            uint32_t val = dt_get_property_value_u32(node, "branch-inline-distance", 0, 0);
+            ctx->JIT_CONTROL = (ctx->JIT_CONTROL & ~(JCCB_INLINE_RANGE_MASK << JCCB_INLINE_RANGE))
+                               | (val << JCCB_INLINE_RANGE);
+        }
+        if (dt_find_property(node, "chip-slowdown")) {
+            ctx->JIT_CONTROL2 |= JC2F_CHIP_SLOWDOWN;
+        }
+        if (dt_find_property(node, "dbf-slowdown")) {
+            ctx->JIT_CONTROL2 |= JC2F_DBF_SLOWDOWN;
+        }
+        if (dt_find_property(node, "blitter-wait")) {
+            ctx->JIT_CONTROL2 |= JC2F_BLITWAIT;
+        }
+        if (dt_find_property(node, "ccr-scan-depth")) {
+            uint32_t val = dt_get_property_value_u32(node, "ccr-scan-depth", 0, 0);
+            ctx->JIT_CONTROL2 = (ctx->JIT_CONTROL2 & ~(JC2_CCR_SCAN_MASK << JC2B_CCR_SCAN_DEPTH))
+                               | (val << JC2B_CCR_SCAN_DEPTH);
+        }
+        if (dt_find_property(node, "chip-slowdown-distance")) { 
+            uint32_t val = dt_get_property_value_u32(node, "chip-slowdown-distance", 0, 0);
+            ctx->JIT_CONTROL2 = (ctx->JIT_CONTROL2 & ~(JC2_CHIP_SLOWDOWN_RATIO_MASK << JC2B_CHIP_SLOWDOWN_RATIO))
+                               | (val << JC2B_CHIP_SLOWDOWN_RATIO);
+        }
+    }
+}
+
+#ifdef PISTORM_ANY_MODEL
+/*
+    Bring the m68k to the state after a hardware reset and fetch the initial stack pointer and PC. The context has to
+    be saved before and loaded afterwards. Translated code is kept, but every unit will be verified before it runs.
+*/
+void M68K_ResetCPU(struct M68KState *ctx)
+{
+    /* Mask ARM interrupts, as the IPL in SR does */
+    __asm__ volatile("msr DAIFSet, #6");
+
+    cache_invalidate_all(ICACHE);
+    cache_invalidate_all(DCACHE);
+
+    /* Units from the ROM area are never verified, and the Kickstart may be a different one now */
+    M68K_ResetCache();
+    ctx->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(ctx->JIT_EPOCH);
+
+    M68K_SetDefaults(ctx);
+
+    ctx->VBR = 0;
+    ctx->CACR = 0;
+    ctx->TCR = 0;
+    ctx->ITT0 = 0;
+    ctx->ITT1 = 0;
+    ctx->DTT0 = 0;
+    ctx->DTT1 = 0;
+    ctx->MMUSR = 0;
+    ctx->SFC = 0;
+    ctx->DFC = 0;
+    ctx->FPCR = 0;
+    ctx->FPSR = 0;
+    ctx->FPIAR = 0;
+    /* The rounding mode is in the FPCR of the host, too */
+    __asm__ volatile("msr FPCR, xzr");
+    for (int fp=0; fp < 8; fp++) {
+        ctx->FP[fp].u64 = 0x7fffffffffffffffULL;
+    }
+
+    /* Page zero is not mapped until the Kickstart switches the overlay off, same as on cold start */
+    mmu_unmap(0, 4096);
+
+    uintptr_t addr = 0;
+    __asm__ volatile("":"+r"(addr));
+
+    ctx->SR = SR_S | SR_IPL;
+    ctx->ISP.u32 = BE32(*(volatile uint32_t *)addr);
+    ctx->A[7].u32 = ctx->ISP.u32;
+    ctx->PC = BE32(*(volatile uint32_t *)(addr + 4));
+
+    ctx->INT64 = 0;
+
+    kprintf("[JIT] m68k reset, ISP=%08x, PC=%08x\n", ctx->ISP.u32, ctx->PC);
+}
+#endif
+
 void M68K_StartEmu(void *addr, void *fdt)
 {
     //void (*arm_code)();
@@ -1722,9 +2030,15 @@ void M68K_StartEmu(void *addr, void *fdt)
     uint32_t m68k_pc;
     uint64_t cnt1 = 0, cnt2 = 0;
 
+#if EMU68_HOUSEKEEPER_STATS
+    m68k_counter_addr = &__m68k.IDLE_TIME;
+#endif
+
     cache_setup();
 
     M68K_InitializeCache();
+
+    addressSpaceDump();
 
     bzero(&__m68k, sizeof(__m68k));
     //bzero((void *)4, 1020);
@@ -1749,8 +2063,6 @@ void M68K_StartEmu(void *addr, void *fdt)
     __m68k.JIT_CACHE_TOTAL = tlsf_get_total_size(jit_tlsf);
     __m68k.JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
     __m68k.JIT_UNIT_COUNT = 0;
-    __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
-    __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
 #else
     __m68k.D[0].u32 = BE32((uint32_t)pitch);
     __m68k.D[1].u32 = BE32((uint32_t)fb_width);
@@ -1766,15 +2078,11 @@ void M68K_StartEmu(void *addr, void *fdt)
     __m68k.JIT_CACHE_TOTAL = tlsf_get_total_size(jit_tlsf);
     __m68k.JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
     __m68k.JIT_UNIT_COUNT = 0;
-    __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
-    __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
     *(uint32_t *)(intptr_t)(BE32(__m68k.ISP.u32)) = 0;
 #endif
 
-    of_node_t *node = NULL;
-
-#ifdef PISTORM_ANY_MODEL    
-    node = dt_find_node("/emu68");
+#ifdef PISTORM_ANY_MODEL
+    of_node_t *node = dt_find_node("/emu68");
     if (node)
     {
         if (dt_find_property(node, "enable-c0-slowram")) {
@@ -1802,61 +2110,7 @@ void M68K_StartEmu(void *addr, void *fdt)
     }
 #endif
 
-    // Enable debug and disassemble if requested through overlay
-    if (dt_find_property(dt_find_node("/emu68/diag"), "enable-debug")) {
-        globals.debug = true;
-    }
-
-    if (dt_find_property(dt_find_node("/emu68/diag"), "enable-disassemble")) {
-        globals.disasm = true;
-    }
-
-
-    /* Enable interpreter on start if requested through overlay */
-    node = dt_find_node("/emu68/defaults");
-    if (node)
-    {
-        if (dt_find_property(node, "enable-interpreter")) {
-            __m68k.JIT_CONTROL |= JCCF_INTERPRETER;
-        }
-        if (dt_find_property(node, "enable-soft-cache-flush")) {
-            __m68k.JIT_CONTROL |= JCCF_SOFT;
-        }
-        if (dt_find_property(node, "insn-count")) {
-            uint32_t val = dt_get_property_value_u32(node, "insn-count", 0, 0);
-            __m68k.JIT_CONTROL = (__m68k.JIT_CONTROL & ~(JCCB_INSN_DEPTH_MASK << JCCB_INSN_DEPTH))
-                               | (val << JCCB_INSN_DEPTH);
-        }
-        if (dt_find_property(node, "branch-inline-distance")) {
-            uint32_t val = dt_get_property_value_u32(node, "branch-inline-distance", 0, 0);
-            __m68k.JIT_CONTROL = (__m68k.JIT_CONTROL & ~(JCCB_INLINE_RANGE_MASK << JCCB_INLINE_RANGE))
-                               | (val << JCCB_INLINE_RANGE);
-        }
-        if (dt_find_property(node, "chip-slowdown")) {
-            __m68k.JIT_CONTROL2 |= JC2F_CHIP_SLOWDOWN;
-        }
-        if (dt_find_property(node, "dbf-slowdown")) {
-            __m68k.JIT_CONTROL2 |= JC2F_DBF_SLOWDOWN;
-        }
-        if (dt_find_property(node, "blitter-wait")) {
-            __m68k.JIT_CONTROL2 |= JC2F_BLITWAIT;
-        }
-        if (dt_find_property(node, "ccr-scan-depth")) {
-            uint32_t val = dt_get_property_value_u32(node, "ccr-scan-depth", 0, 0);
-            __m68k.JIT_CONTROL2 = (__m68k.JIT_CONTROL2 & ~(JC2_CCR_SCAN_MASK << JC2B_CCR_SCAN_DEPTH))
-                               | (val << JC2B_CCR_SCAN_DEPTH);
-        }
-        if (dt_find_property(node, "chip-slowdown-distance")) { 
-            uint32_t val = dt_get_property_value_u32(node, "chip-slowdown-distance", 0, 0);
-            __m68k.JIT_CONTROL2 = (__m68k.JIT_CONTROL2 & ~(JC2_CHIP_SLOWDOWN_RATIO_MASK << JC2B_CHIP_SLOWDOWN_RATIO))
-                               | (val << JC2B_CHIP_SLOWDOWN_RATIO);
-        }
-    }
-
-#ifdef BIGMIG_DE25
-    extern void bm25_start_context(struct M68KState *ctx);
-    bm25_start_context(&__m68k);
-#endif
+    M68K_SetDefaults(&__m68k);
 
     kprintf("[JIT]\n");
     M68K_PrintContext(&__m68k);
@@ -1926,3 +2180,49 @@ __asm__ volatile(
     kprintf("[JIT] Number of m68k instructions executed (rough): %lld\n", __m68k.INSN_COUNT);
     kprintf("[JIT] Number of ARM cpu cycles consumed: %lld\n", cnt2 - cnt1);
 }
+
+#if EMU68_HOUSEKEEPER_STATS
+static int busy_permille(uint64_t idle, uint64_t period)
+{
+    if (idle > period)
+        idle = period;
+
+    return 1000 - (int)(idle * 1000 / period);
+}
+
+void CheckStats()
+{
+    extern volatile uint64_t *ppc_counter_addr;
+    extern volatile uint64_t *m68k_counter_addr;
+    static uint64_t t0, ppc_idle0, m68k_idle0;
+    static int have_baseline;
+    uint64_t t1, frq;
+
+    if (!ppc_counter_addr || !m68k_counter_addr) {
+        have_baseline = 0;
+        return;
+    }
+
+    asm volatile("mrs %0, CNTFRQ_EL0":"=r"(frq));
+    asm volatile("mrs %0, CNTPCT_EL0":"=r"(t1));
+
+    if (have_baseline && t1 - t0 < frq)
+        return;
+
+    uint64_t ppc_idle1 = *ppc_counter_addr;
+    uint64_t m68k_idle1 = *m68k_counter_addr;
+
+    if (have_baseline) {
+        int m68k = busy_permille(m68k_idle1 - m68k_idle0, t1 - t0);
+        int ppc = busy_permille(ppc_idle1 - ppc_idle0, t1 - t0);
+
+        kprintf("[HKEEP] M68k busy: %3d.%d, PPC busy: %3d.%d\n",
+            m68k / 10, m68k % 10, ppc / 10, ppc % 10);
+    }
+
+    ppc_idle0 = ppc_idle1;
+    m68k_idle0 = m68k_idle1;
+    t0 = t1;
+    have_baseline = 1;
+}
+#endif

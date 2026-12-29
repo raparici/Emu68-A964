@@ -16,9 +16,6 @@
 #include <emu68/m68k/bcd_arithmetic>
 
 #include "RegisterMapping.h"
-#ifdef BIGMIG_DE25
-#include "de25_ppcdiag.h"
-#endif
 
 register uint64_t (*ARMCode)() __asm__("x12");
 
@@ -96,13 +93,9 @@ void STOP(uint32_t)
         uint64_t t0, t1;
         asm volatile("mrs %0, CNTPCT_EL0":"=r"(t0));
         if ((sr & (SR_T0 | SR_T1)) == 0) {
-#ifndef PISTORM_ANY_MODEL
-            asm volatile("wfi":::"memory");
-#else
             while(getCTX()->INT64 == 0) {
                 asm volatile("wfe":::"memory");
             }
-#endif
         }
         asm volatile("mrs %0, CNTPCT_EL0":"=r"(t1));
         getCTX()->IDLE_TIME += t1 - t0;
@@ -260,9 +253,7 @@ void RESET(uint32_t)
 {
     if (SR & SR_S) {
         advancePC(2);
-#ifdef PISTORM_ANY_MODEL
         safeCall([]() { do_reset(); });
-#endif
     } else {
         raiseException(VECTOR_PRIVILEGE_VIOLATION, ExceptionFrameFormat::FORMAT_0, 0, 0);
     }

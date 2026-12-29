@@ -17,6 +17,15 @@ extern "C" {
 #include <stdint.h>
 #include <stddef.h>
 
+/* Execute barriers on the host. The JIT encoders below return instructions. */
+static inline void dsb(void) {
+    __asm__ volatile ("dsb sy");
+}
+
+static inline void dmb(void) {
+    __asm__ volatile ("dmb sy");
+}
+
 #define _(ctx, ...) EMIT(ctx, __VA_ARGS__)
 
 #define EMIT(ctx, ...)                                                                \
@@ -69,30 +78,6 @@ extern "C" {
 #define ARM_CC_LE 0x0d /* Z == 1 || N != V */
 #define ARM_CC_AL 0x0e /* Always */
 #define ARM_CC_NV 0x0f /* Always */
-
-#define MMU_NG          0x800
-#define MMU_ACCESS      0x400
-#define MMU_ISHARE      0x300
-#define MMU_OSHARE      0x200
-#define MMU_READ_ONLY   0x080
-#define MMU_ALLOW_EL0   0x040
-#define MMU_NS          0x020
-#define MMU_ATTR(x)     (((x) & 7) << 2)
-#define MMU_DIR         0x003
-#define MMU_PAGE        0x001
-
-#define ATTR_DEVICE_nGnRnE  0x00
-#define ATTR_DEVICE_nGnRE   0x04
-#define ATTR_NOCACHE        0x44
-#define ATTR_CACHED         0xff
-#define ATTR_WRTHROUGH      0xbb
-
-/* Keep MMU_ATTR_ENTRIES and following MMU_ATTR_x in sync!!!! */
-#define MMU_ATTR_ENTRIES ((ATTR_CACHED << 8) | (ATTR_DEVICE_nGnRE) | (ATTR_NOCACHE << 16) | (ATTR_WRTHROUGH << 24))
-#define MMU_ATTR_CACHED         MMU_ATTR(1)
-#define MMU_ATTR_DEVICE         MMU_ATTR(0)
-#define MMU_ATTR_UNCACHED       MMU_ATTR(2)
-#define MMU_ATTR_WRITETHROUGH   MMU_ATTR(3)
 
 #define SP      31  /* 31 encodes SP base, or */
 #define ZR      31  /* Zero register, depending on usage */
@@ -449,6 +434,7 @@ __constexpr uint32_t cmp_reg(uint8_t rn, uint8_t rm, shift_t shift, uint8_t amou
 __constexpr uint32_t cmp64_reg(uint8_t rn, uint8_t rm, shift_t shift, uint8_t amount) { return subs64_reg(31, rn, rm, shift, amount); }
 __constexpr uint32_t ccmp_reg(uint8_t rn, uint8_t rm, uint8_t alt_cc, uint8_t cond) { RESET_FLAGS(); ASSERT_REG(rn); ASSERT_REG(rm); return I32(0x7a400000 | ((rn & 31) << 5) | ((rm & 31) << 16) | ((cond & 15) << 12) | (alt_cc & 15)); }
 __constexpr uint32_t ccmp64_reg(uint8_t rn, uint8_t rm, uint8_t alt_cc, uint8_t cond) { RESET_FLAGS(); ASSERT_REG(rn); ASSERT_REG(rm); return I32(0xfa400000 | ((rn & 31) << 5) | ((rm & 31) << 16) | ((cond & 15) << 12) | (alt_cc & 15)); }
+__constexpr uint32_t ccmp_immed(uint8_t rn, uint8_t imm5, uint8_t alt_cc, uint8_t cond) { RESET_FLAGS(); ASSERT_REG(rn); return I32(0x7a400800 | ((rn & 31) << 5) | ((imm5 & 31) << 16) | ((cond & 15) << 12) | (alt_cc & 15)); }
 __constexpr uint32_t ccmn_reg(uint8_t rn, uint8_t rm, uint8_t alt_cc, uint8_t cond) { RESET_FLAGS(); ASSERT_REG(rn); ASSERT_REG(rm); return I32(0x3a400000 | ((rn & 31) << 5) | ((rm & 31) << 16) | ((cond & 15) << 12) | (alt_cc & 15)); }
 __constexpr uint32_t ccmn64_reg(uint8_t rn, uint8_t rm, uint8_t alt_cc, uint8_t cond) { RESET_FLAGS(); ASSERT_REG(rn); ASSERT_REG(rm); return I32(0xba400000 | ((rn & 31) << 5) | ((rm & 31) << 16) | ((cond & 15) << 12) | (alt_cc & 15)); }
 __constexpr uint32_t neg_reg(uint8_t rd, uint8_t rm, shift_t shift, uint8_t amount) { return sub_reg(rd, 31, rm, shift, amount); }
@@ -609,6 +595,11 @@ __constexpr uint32_t fnmsubd(uint8_t v_dst, uint8_t v_n, uint8_t v_m, uint8_t v_
 
 __constexpr uint32_t fldd_pcrel(uint8_t v_dst, int32_t imm19) { return I32(0x5c000000 | (v_dst & 31) | ((imm19 & 0x7ffff) << 5)); }
 __constexpr uint32_t flds_pcrel(uint8_t v_dst, int32_t imm19) { return I32(0x1c000000 | (v_dst & 31) | ((imm19 & 0x7ffff) << 5)); }
+/* Load/store of four 32-bit elements, one register or four consecutive registers */
+__constexpr uint32_t ld1_4s(uint8_t v_dst, uint8_t base) { return I32(0x4c407800 | ((base & 31) << 5) | (v_dst & 31)); }
+__constexpr uint32_t ld1_4s_x4_postindex(uint8_t v_dst, uint8_t base) { return I32(0x4cdf2800 | ((base & 31) << 5) | (v_dst & 31)); }
+__constexpr uint32_t st1_4s(uint8_t v_src, uint8_t base) { return I32(0x4c007800 | ((base & 31) << 5) | (v_src & 31)); }
+__constexpr uint32_t st1_4s_x4_postindex(uint8_t v_src, uint8_t base) { return I32(0x4c9f2800 | ((base & 31) << 5) | (v_src & 31)); }
 __constexpr uint32_t fldq_pcrel(uint8_t v_dst, int32_t imm19) { return I32(0x9c000000 | (v_dst & 31) | ((imm19 & 0x7ffff) << 5)); }
 
 enum TS { TS_B = 1, TS_H = 2, TS_S = 4, TS_D = 8 };
@@ -624,6 +615,8 @@ __constexpr uint32_t fmov_to_reg(uint8_t dst, uint8_t v_src) { return I32(0x9e66
 
 __constexpr uint32_t fmuld(uint8_t v_dst, uint8_t v_first, uint8_t v_second) { return I32(0x1e600800 | (v_dst & 31) | ((v_first & 31) << 5) | ((v_second & 31) << 16)); }
 __constexpr uint32_t fnegd(uint8_t v_dst, uint8_t v_src) { return I32(0x1e614000 | (v_dst & 31) | ((v_src & 31) << 5)); }
+__constexpr uint32_t frsqrted(uint8_t v_dst, uint8_t v_src) { return I32(0x7ee1d800 | (v_dst & 31) | ((v_src & 31) << 5)); }
+__constexpr uint32_t frsqrtsd(uint8_t v_dst, uint8_t v_first, uint8_t v_second) { return I32(0x5ee0fc00 | (v_dst & 31) | ((v_first & 31) << 5) | ((v_second & 31) << 16)); }
 __constexpr uint32_t fsqrtd(uint8_t v_dst, uint8_t v_src) { return I32(0x1e61c000 | (v_dst & 31) | ((v_src & 31) << 5)); }
 __constexpr uint32_t fsubd(uint8_t v_dst, uint8_t v_first, uint8_t v_second) { return I32(0x1e603800 | (v_dst & 31) | ((v_first & 31) << 5) | ((v_second & 31) << 16)); }
 
@@ -688,8 +681,6 @@ static inline uint32_t ftosidrz(uint8_t s_dst, uint8_t d_src) { return ftosidrz_
 
 
 #include <RegisterAllocator.h>
-
-uint8_t M68K_HostOnlyFlags(uint8_t host);      /* M68k_Translator.c: flags a following branch alone reads, in NZCV */
 
 static inline __attribute__((always_inline))
 void EMIT_GetFPUFlags(struct TranslatorContext *ctx, uint8_t fpsr)
@@ -795,9 +786,6 @@ void EMIT_GetNZ00(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_NZ);
 
-    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
-    *not_done &= ~M68K_HostOnlyFlags(host_flags);
-
     if (*not_done == 0)
         return;
 
@@ -876,9 +864,6 @@ void EMIT_GetNZxx(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_NZ);
 
-    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
-    *not_done &= ~M68K_HostOnlyFlags(host_flags);
-
     if (*not_done == 0)
         return;
 
@@ -926,9 +911,6 @@ void EMIT_Get0Zxx(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_Z);
 
-    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
-    *not_done &= ~M68K_HostOnlyFlags(host_flags);
-
     if (*not_done == 0)
         return;
 
@@ -954,9 +936,6 @@ void EMIT_GetNZCV(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
     extern uint8_t host_flags;
 
     host_flags = *not_done & (SR_NZVC);
-
-    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
-    *not_done &= ~M68K_HostOnlyFlags(host_flags);
 
     if (*not_done == 0)
         return;
@@ -1025,9 +1004,6 @@ void EMIT_GetNZCVX(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
     extern uint8_t host_flags;
 
     host_flags = *not_done & (SR_NZVC);
-
-    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
-    *not_done &= ~M68K_HostOnlyFlags(host_flags);
 
     if (*not_done == 0)
         return;
@@ -1110,9 +1086,6 @@ void EMIT_GetNZnCV(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done)
 
     host_flags = *not_done & (SR_NZV);
 
-    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
-    *not_done &= ~M68K_HostOnlyFlags(host_flags);
-
     if (*not_done == 0)
         return;
 
@@ -1183,9 +1156,6 @@ void EMIT_GetNZnCVX(struct TranslatorContext *ctx, uint8_t cc, uint8_t *not_done
     extern uint8_t host_flags;
 
     host_flags = *not_done & (SR_NZV);
-
-    /* Flags the following branch tests in NZCV and nobody reads afterwards stay in NZCV only */
-    *not_done &= ~M68K_HostOnlyFlags(host_flags);
 
     if (*not_done == 0)
         return;

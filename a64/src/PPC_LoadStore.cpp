@@ -203,6 +203,7 @@ int stbux(PPCTranslatorContext *tc, uint32_t opcode)
     uint8_t ra = (opcode >> 16) & 31;
     uint8_t rb = (opcode >> 11) & 31;
 
+    /* It is illegal to have Ra = 0. Rs = Ra is valid, the old value of Ra is stored */
     if (ra == 0) return -1;
 
     GPR reg_rd = tc->mapGPRForRead(rs);
@@ -253,6 +254,7 @@ int sthux(PPCTranslatorContext *tc, uint32_t opcode)
     uint8_t ra = (opcode >> 16) & 31;
     uint8_t rb = (opcode >> 11) & 31;
 
+    /* It is illegal to have Ra = 0. Rs = Ra is valid, the old value of Ra is stored */
     if (ra == 0) return -1;
 
     GPR reg_rd = tc->mapGPRForRead(rs);
@@ -303,6 +305,7 @@ int stwux(PPCTranslatorContext *tc, uint32_t opcode)
     uint8_t ra = (opcode >> 16) & 31;
     uint8_t rb = (opcode >> 11) & 31;
 
+    /* It is illegal to have Ra = 0. Rs = Ra is valid, the old value of Ra is stored */
     if (ra == 0) return -1;
 
     GPR reg_rd = tc->mapGPRForRead(rs);
@@ -394,60 +397,236 @@ int stmw(PPCTranslatorContext *tc, uint32_t opcode)
     return loadStoreMultiple(tc, opcode, true);
 }
 
-
-static void loadStringWord(PPCTranslatorContext *tc, uint8_t reg, uint8_t ea, uint16_t offset, int k, uint8_t tmp)
+/*
+    lswi and stswi, 1 to 32 bytes (NB = 0 means 32) starting at (rA|0), the registers wrap from r31
+    to r0. Full words go in pairs, the last register holds remaining 1 to 3 bytes in its upper part.
+    Exactly the requested bytes are accessed, there may be hardware registers behind them.
+*/
+static int loadStoreString(PPCTranslatorContext *tc, Opcode opcode, bool store)
 {
-    switch (k) {
-        case 4:
-            tc->emit(ldr_offset(ea, reg, offset));
-            break;
-        case 3:
-            tc->emit({
-                ldrh_offset(ea, reg, offset),
-                ldrb_offset(ea, tmp, offset + 2),
-                lsl(reg, reg, 16),
-                orr_reg(reg, reg, tmp, LSL, 8)
-            });
-            break;
-        case 2:
-            tc->emit({
-                ldrh_offset(ea, reg, offset),
-                lsl(reg, reg, 16)
-            });
-            break;
-        case 1:
-            tc->emit({
-                ldrb_offset(ea, reg, offset),
-                lsl(reg, reg, 24)
-            });
-            break;
+    /* Sanity check */
+    if (opcode.u8(31, 31)) return -1;
+
+    uint8_t rs = opcode.u8(6, 10);
+    uint8_t ra = opcode.u8(11, 15);
+    uint8_t nb = opcode.u8(16, 20);
+
+    if (nb == 0) nb = 32;
+
+    int words = nb / 4;
+    int rest = nb & 3;
+    int offset = 4 * words;
+
+    /* rA in the range of loaded registers is an invalid form */
+    if (!store && ra != 0 && ((ra - rs) & 31) < (nb + 3) / 4) return -1;
+
+    GPR ea = GPR::allocate();
+
+    /* If Ra is 0, then address is 0. The copy of Ra stays valid if mapping of data registers evicts it */
+    if (ra == 0) {
+        tc->emit( mov_immed_u16(ea, 0, 0));
+    } else {
+        tc->emit( mov_reg(ea, tc->mapGPRForRead(ra)));
     }
+
+    for (int i = 0; i < words; i += 2) {
+        uint8_t r1 = (rs + i) & 31;
+        uint8_t r2 = (rs + i + 1) & 31;
+
+        if (i + 1 < words) {
+            GPR reg1 = store ? tc->mapGPRForRead(r1) : tc->mapGPRForWrite(r1);
+            GPR reg2 = store ? tc->mapGPRForRead(r2) : tc->mapGPRForWrite(r2);
+            tc->emit(store ? stp(ea, reg1, reg2, 4 * i) : ldp(ea, reg1, reg2, 4 * i));
+        } else {
+            GPR reg = store ? tc->mapGPRForRead(r1) : tc->mapGPRForWrite(r1);
+            tc->emit(store ? str_offset(ea, reg, 4 * i) : ldr_offset(ea, reg, 4 * i));
+        }
+    }
+
+    if (rest != 0) {
+        uint8_t r = (rs + words) & 31;
+        GPR tmp = GPR::allocate();
+
+        if (store) {
+            GPR reg = tc->mapGPRForRead(r);
+
+            if (rest == 1) {
+                tc->emit({
+                    lsr(tmp, reg, 24),
+                    strb_offset(ea, tmp, offset)
+                });
+            } else {
+                tc->emit({
+                    lsr(tmp, reg, 16),
+                    strh_offset(ea, tmp, offset)
+                });
+
+                if (rest == 3) {
+                    tc->emit({
+                        lsr(tmp, reg, 8),
+                        strb_offset(ea, tmp, offset + 2)
+                    });
+                }
+            }
+        } else {
+            GPR reg = tc->mapGPRForWrite(r);
+
+            if (rest == 1) {
+                tc->emit({
+                    ldrb_offset(ea, reg, offset),
+                    lsl(reg, reg, 24)
+                });
+            } else {
+                tc->emit({
+                    ldrh_offset(ea, reg, offset),
+                    lsl(reg, reg, 16)
+                });
+
+                if (rest == 3) {
+                    tc->emit({
+                        ldrb_offset(ea, tmp, offset + 2),
+                        orr_reg(reg, reg, tmp, LSL, 8)
+                    });
+                }
+            }
+        }
+    }
+
+    tc->advancePC(4);
+
+    return 1;
 }
 
 int lswi(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    /* Sanity check */
-    if (opcode & 1) return -1;
+    return loadStoreString(tc, opcode, false);
+}
 
-    uint8_t rd = (opcode >> 21) & 31;
-    uint8_t ra = (opcode >> 16) & 31;
-    uint8_t nb = (opcode >> 11) & 31;
-    int n = nb ? nb : 32;
+int stswi(PPCTranslatorContext *tc, uint32_t opcode)
+{
+    return loadStoreString(tc, opcode, true);
+}
+
+/* Copy all guest GPRs between the host registers and ctx->GPR. All dirty registers must be flushed */
+static void copyGPRs(PPCTranslatorContext *tc, uint8_t ctx, uint8_t tmp, bool load)
+{
+    static_assert(__builtin_offsetof(PPCState, GPR) == 0, "GPR array is addressed directly with context pointer");
+    static_assert(GPR18_VN == GPR14_VN + 1 && GPR22_VN == GPR14_VN + 2 && GPR26_VN == GPR14_VN + 3 && GPR30_VN == GPR14_VN + 4,
+        "r14 to r31 are expected in consecutive vector registers");
+
+    for (int i = 0; i < 14; i += 2) {
+        uint8_t reg1 = INT_REG_MAPPING[i];
+        uint8_t reg2 = INT_REG_MAPPING[i + 1];
+        tc->emit(load ? ldp(ctx, reg1, reg2, 4 * i) : stp(ctx, reg1, reg2, 4 * i));
+    }
+
+    /* The last vector register contains CR and XER too, they follow GPRs in the context */
+    tc->emit({
+        add64_immed(tmp, ctx, __builtin_offsetof(PPCState, GPR[14])),
+        load ? ld1_4s_x4_postindex(GPR14_VN, tmp) : st1_4s_x4_postindex(GPR14_VN, tmp),
+        load ? ld1_4s(GPR30_VN, tmp) : st1_4s(GPR30_VN, tmp)
+    });
+}
+
+/*
+    lswx and stswx, 0 to 127 bytes starting at (rA|0) + rB, the count comes from XER. Neither the count
+    nor the registers are known here, therefore the registers are accessed through ctx->GPR in a loop.
+    As in lswi and stswi, exactly the requested bytes are accessed.
+*/
+static int loadStoreStringIndexed(PPCTranslatorContext *tc, Opcode opcode, bool store)
+{
+    /* Sanity check */
+    if (opcode.u8(31, 31)) return -1;
+
+    uint8_t rs = opcode.u8(6, 10);
+    uint8_t ra = opcode.u8(11, 15);
+    uint8_t rb = opcode.u8(16, 20);
+
+    /* rD equal to rA or rB is an invalid form */
+    if (!store && ((ra != 0 && ra == rs) || rb == rs)) return -1;
 
     GPR ea = GPR::allocate();
-    GPR tmp = GPR::allocate();
+    GPR count = GPR::allocate();
 
+    /* If Ra is 0, then address is in Rb, only */
     if (ra == 0) {
-        tc->emit(mov_immed_u16(ea, 0, 0));
+        tc->emit( mov_reg(ea, tc->mapGPRForRead(rb)));
     } else {
-        GPR base = tc->mapGPRForRead(ra);
-        tc->emit(mov_reg(ea, base));
+        GPR reg_ra = tc->mapGPRForRead(ra);
+        GPR reg_rb = tc->mapGPRForRead(rb);
+        tc->emit( add_reg(ea, reg_ra, reg_rb, LSL, 0));
     }
 
-    for (int offset = 0, r = rd; offset < n; offset += 4, r = (r + 1) & 31) {
-        GPR reg = tc->mapGPRForWrite(r);
-        loadStringWord(tc, reg, ea, offset, n - offset < 4 ? n - offset : 4, tmp);
+    tc->emit( and_immed(count, tc->mapGPRForRead(XERn), 7, 0));
+
+    /* Get all registers before flushing, the allocation may evict guest registers */
+    GPR ctx = tc->getCTX();
+    GPR index = GPR::allocate();
+    GPR data = GPR::allocate();
+    GPR tmp = GPR::allocate();
+    GPR shift = GPR::allocate();
+
+    /* Load changes guest registers, their copies in host registers must not be used anymore */
+    if (store)
+        tc->storeDirtyGPRs();
+    else
+        tc->flushAllGPRs();
+
+    /* Nothing to do if count is zero, branch will be fixed later */
+    uint32_t *skip = tc->tc_CodePtr;
+    tc->emit( cbz(count, 0));
+
+    copyGPRs(tc, ctx, tmp, false);
+
+    tc->emit( mov_immed_u16(index, rs, 0));
+
+    if (store) {
+        tc->emit({
+            /* Full words. Count gets negative if less than four bytes are left */
+            ldr_regoffset(ctx, data, index, UXTW, 1),
+            sub_immed(count, count, 4),
+            add_immed(index, index, 1),
+            and_immed(index, index, 5, 0),
+            tbnz(count, 31, 4),
+            str_offset_postindex(ea, data, 4),
+            cbnz(count, -6),
+            b(6),
+
+            /* Remaining 1 to 3 bytes, starting with the most significant one */
+            add_immed(count, count, 4),
+            ror(data, data, 24),
+            strb_offset_postindex(ea, data, 1),
+            sub_immed(count, count, 1),
+            cbnz(count, -3)
+        });
+    } else {
+        tc->emit({
+            /* Full words. Count gets negative if less than four bytes are left */
+            sub_immed(count, count, 4),
+            tbnz(count, 31, 7),
+            ldr_offset_postindex(ea, data, 4),
+            str_regoffset(ctx, data, index, UXTW, 1),
+            add_immed(index, index, 1),
+            and_immed(index, index, 5, 0),
+            cbnz(count, -6),
+            b(10),
+
+            /* Remaining 1 to 3 bytes go to the upper part of last register, the rest of it is zero */
+            sub_reg(shift, 31, count, LSL, 3),
+            add_immed(count, count, 4),
+            mov_immed_u16(data, 0, 0),
+            ldrb_offset_postindex(ea, tmp, 1),
+            orr_reg(data, tmp, data, LSL, 8),
+            sub_immed(count, count, 1),
+            cbnz(count, -3),
+            lslv(data, data, shift),
+            str_regoffset(ctx, data, index, UXTW, 1)
+        });
+
+        copyGPRs(tc, ctx, tmp, true);
     }
+
+    *skip = cbz(count, tc->tc_CodePtr - skip);
 
     tc->advancePC(4);
 
@@ -456,210 +635,12 @@ int lswi(PPCTranslatorContext *tc, uint32_t opcode)
 
 int lswx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    /* Sanity check */
-    if (opcode & 1) return -1;
-
-    uint8_t rd = (opcode >> 21) & 31;
-    uint8_t ra = (opcode >> 16) & 31;
-    uint8_t rb = (opcode >> 11) & 31;
-
-    GPR ea = GPR::allocate();
-    GPR count = GPR::allocate();
-    GPR partial = GPR::allocate();
-    GPR index = GPR::allocate();
-
-    {
-        GPR reg_xer = tc->mapGPRForRead(XERn);
-        GPR reg_rb = tc->mapGPRForRead(rb);
-
-        if (ra == 0) {
-            tc->emit(mov_reg(ea, reg_rb));
-        } else {
-            GPR reg_ra = tc->mapGPRForRead(ra);
-            tc->emit(add_reg(ea, reg_ra, reg_rb, LSL, 0));
-        }
-
-        tc->emit(ubfx(count, reg_xer, 0, 7));
-    }
-
-    for (int i = 0; i < 32; i++) {
-        GPR reg = tc->mapGPRForReadAndWrite((rd + i) & 31);
-        tc->emit({
-            cmp_immed(count, 4 * i + 3),
-            b_cc(A64_CC_LS, 2),
-            ldr_offset(ea, reg, 4 * i)
-        });
-    }
-
-    {
-        GPR rest = GPR::allocate();
-        GPR addr = GPR::allocate();
-        GPR byte = GPR::allocate();
-
-        tc->emit({
-            ubfx(rest, count, 0, 2),
-            cbz(rest, 13),
-            ubfx(addr, count, 2, 5),
-            add_reg(addr, ea, addr, LSL, 2),
-            ldrb_offset(addr, partial, 0),
-            lsl(partial, partial, 24),
-            cmp_immed(rest, 2),
-            b_cc(A64_CC_CC, 7),
-            ldrb_offset(addr, byte, 1),
-            orr_reg(partial, partial, byte, LSL, 16),
-            cmp_immed(rest, 3),
-            b_cc(A64_CC_CC, 3),
-            ldrb_offset(addr, byte, 2),
-            orr_reg(partial, partial, byte, LSL, 8),
-            ubfx(index, count, 2, 5),               // the register of the partial word, 32 (none) when count % 4 = 0
-            cmp_immed(rest, 0),
-            mov_immed_u16(byte, 32, 0),
-            csel(index, byte, index, A64_CC_EQ)
-        });
-    }
-
-    for (int i = 0; i < 32; i++) {
-        GPR reg = tc->mapGPRForReadAndWrite((rd + i) & 31);
-        tc->emit({
-            cmp_immed(index, i),
-            csel(reg, partial, reg, A64_CC_EQ)
-        });
-    }
-
-    tc->advancePC(4);
-
-    return 1;
-}
-
-
-/* k bytes (1..4) of reg, from its high-order byte, to [ea + offset] */
-static void storeStringWord(PPCTranslatorContext *tc, uint8_t reg, uint8_t ea, uint16_t offset, int k, uint8_t tmp)
-{
-    switch (k) {
-        case 4:
-            tc->emit(str_offset(ea, reg, offset));
-            break;
-        case 3:
-            tc->emit({
-                lsr(tmp, reg, 16),
-                strh_offset(ea, tmp, offset),
-                lsr(tmp, reg, 8),
-                strb_offset(ea, tmp, offset + 2)
-            });
-            break;
-        case 2:
-            tc->emit({
-                lsr(tmp, reg, 16),
-                strh_offset(ea, tmp, offset)
-            });
-            break;
-        case 1:
-            tc->emit({
-                lsr(tmp, reg, 24),
-                strb_offset(ea, tmp, offset)
-            });
-            break;
-    }
-}
-
-int stswi(PPCTranslatorContext *tc, uint32_t opcode)
-{
-    /* Sanity check */
-    if (opcode & 1) return -1;
-
-    uint8_t rs = (opcode >> 21) & 31;
-    uint8_t ra = (opcode >> 16) & 31;
-    uint8_t nb = (opcode >> 11) & 31;
-    int n = nb ? nb : 32;
-
-    GPR ea = GPR::allocate();
-    GPR tmp = GPR::allocate();
-
-    /* A copy: a mapped rA is not pinned while the other registers are mapped */
-    if (ra == 0) {
-        tc->emit(mov_immed_u16(ea, 0, 0));
-    } else {
-        GPR base = tc->mapGPRForRead(ra);
-        tc->emit(mov_reg(ea, base));
-    }
-
-    for (int offset = 0, r = rs; offset < n; offset += 4, r = (r + 1) & 31) {
-        GPR reg = tc->mapGPRForRead(r);
-        storeStringWord(tc, reg, ea, offset, n - offset < 4 ? n - offset : 4, tmp);
-    }
-
-    tc->advancePC(4);
-
-    return 1;
+    return loadStoreStringIndexed(tc, opcode, false);
 }
 
 int stswx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    /* Sanity check */
-    if (opcode & 1) return -1;
-
-    uint8_t rs = (opcode >> 21) & 31;
-    uint8_t ra = (opcode >> 16) & 31;
-    uint8_t rb = (opcode >> 11) & 31;
-
-    GPR ea = GPR::allocate();
-    GPR count = GPR::allocate();
-    GPR partial = GPR::allocate();
-    GPR index = GPR::allocate();
-
-    {
-        GPR reg_xer = tc->mapGPRForRead(XERn);
-        GPR reg_rb = tc->mapGPRForRead(rb);
-
-        if (ra == 0) {
-            tc->emit(mov_reg(ea, reg_rb));
-        } else {
-            GPR reg_ra = tc->mapGPRForRead(ra);
-            tc->emit(add_reg(ea, reg_ra, reg_rb, LSL, 0));
-        }
-
-        tc->emit({
-            ubfx(count, reg_xer, 0, 7),
-            ubfx(index, count, 2, 5)                // the register of the trailing 1..3 bytes, if any
-        });
-    }
-
-    for (int i = 0; i < 32; i++) {
-        GPR reg = tc->mapGPRForRead((rs + i) & 31);
-        tc->emit({
-            cmp_immed(index, i),
-            csel(partial, reg, partial, A64_CC_EQ),
-            cmp_immed(count, 4 * i + 3),
-            b_cc(A64_CC_LS, 2),
-            str_offset(ea, reg, 4 * i)
-        });
-    }
-
-    {
-        GPR rest = GPR::allocate();
-        GPR addr = GPR::allocate();
-        GPR byte = GPR::allocate();
-
-        tc->emit({
-            ubfx(rest, count, 0, 2),
-            cbz(rest, 12),                          // the branches go to the instruction after this block
-            add_reg(addr, ea, index, LSL, 2),
-            lsr(byte, partial, 24),
-            strb_offset(addr, byte, 0),
-            cmp_immed(rest, 2),
-            b_cc(A64_CC_CC, 7),
-            lsr(byte, partial, 16),
-            strb_offset(addr, byte, 1),
-            cmp_immed(rest, 3),
-            b_cc(A64_CC_CC, 3),
-            lsr(byte, partial, 8),
-            strb_offset(addr, byte, 2)
-        });
-    }
-
-    tc->advancePC(4);
-
-    return 1;
+    return loadStoreStringIndexed(tc, opcode, true);
 }
 
 int stw(PPCTranslatorContext *tc, uint32_t opcode)
@@ -1040,12 +1021,14 @@ int lbzux(PPCTranslatorContext *tc, uint32_t opcode)
     GPR reg_rd = tc->mapGPRForWrite(rd);
 
     if (rd == rb) {
+        GPR tmp = GPR::allocate();
         tc->emit({
-            add_reg(reg_ra, reg_ra, reg_rb, LSL, 0),
-            ldrb_offset(reg_ra, reg_rd, 0)
+            add_reg(tmp, reg_ra, reg_rb, LSL, 0),
+            ldrb_offset(tmp, reg_rd, 0),
+            mov_reg(reg_ra, tmp)
         });
     } else {
-        tc->emit({ 
+        tc->emit({
             ldrb_regoffset(reg_ra, reg_rd, reg_rb, SXTW),
             add_reg(reg_ra, reg_ra, reg_rb, LSL, 0)
         });
@@ -1222,12 +1205,14 @@ int lhaux(PPCTranslatorContext *tc, uint32_t opcode)
     GPR reg_rd = tc->mapGPRForWrite(rd);
 
     if (rd == rb) {
+        GPR tmp = GPR::allocate();
         tc->emit({
-            add_reg(reg_ra, reg_ra, reg_rb, LSL, 0),
-            ldrsh_offset(reg_ra, reg_rd, 0)
+            add_reg(tmp, reg_ra, reg_rb, LSL, 0),
+            ldrsh_offset(tmp, reg_rd, 0),
+            mov_reg(reg_ra, tmp)
         });
     } else {
-        tc->emit({ 
+        tc->emit({
             ldrsh_regoffset(reg_ra, reg_rd, reg_rb, SXTW, 0),
             add_reg(reg_ra, reg_ra, reg_rb, LSL, 0)
         });
@@ -1383,12 +1368,14 @@ int lhzux(PPCTranslatorContext *tc, uint32_t opcode)
     GPR reg_rd = tc->mapGPRForWrite(rd);
     
     if (rd == rb) {
+        GPR tmp = GPR::allocate();
         tc->emit({
-            add_reg(reg_ra, reg_ra, reg_rb, LSL, 0),
-            ldrh_offset(reg_ra, reg_rd, 0)
+            add_reg(tmp, reg_ra, reg_rb, LSL, 0),
+            ldrh_offset(tmp, reg_rd, 0),
+            mov_reg(reg_ra, tmp)
         });
     } else {
-        tc->emit({ 
+        tc->emit({
             ldrh_regoffset(reg_ra, reg_rd, reg_rb, SXTW, 0),
             add_reg(reg_ra, reg_ra, reg_rb, LSL, 0)
         });
@@ -1565,16 +1552,16 @@ int lwzux(PPCTranslatorContext *tc, uint32_t opcode)
     GPR reg_rb = tc->mapGPRForRead(rb);
     GPR reg_ra = tc->mapGPRForReadAndWrite(ra);
     GPR reg_rd = tc->mapGPRForWrite(rd);
-
-    /* If Ra is 0, then address is the displacement, only */
     
     if (rd == rb) {
+        GPR tmp = GPR::allocate();
         tc->emit({
-            add_reg(reg_ra, reg_ra, reg_rb, LSL, 0),
-            ldr_offset(reg_ra, reg_rd, 0)
+            add_reg(tmp, reg_ra, reg_rb, LSL, 0),
+            ldr_offset(tmp, reg_rd, 0),
+            mov_reg(reg_ra, tmp)
         });
     } else {
-        tc->emit({ 
+        tc->emit({
             ldr_regoffset(reg_ra, reg_rd, reg_rb, SXTW, 0),
             add_reg(reg_ra, reg_ra, reg_rb, LSL, 0)
         });
