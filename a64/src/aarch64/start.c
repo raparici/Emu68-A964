@@ -845,8 +845,8 @@ void make_emu68_node()
     /* Verify the unicam buffer has necessary size */
     if ((e = dt_find_node("/emu68/unicam")) != NULL)
     {
-        /* If /emu68/unicam node exists, it also created unicam-mem property in /emu68 */
-        uint32_t *reg = dt_find_property(dt_find_node("/emu68"), "unicam-mem")->op_value;
+        /* unicam-mem in /emu68 comes from the overlay too, but older unicam.dtbo files do not have it */
+        of_property_t *mem = dt_find_property(dt_find_node("/emu68"), "unicam-mem");
         of_property_t *sz = dt_find_property(e, "size");
         of_property_t *bp = dt_find_property(e, "bpp");
         uint32_t bpp = *(uint32_t *)bp->op_value;
@@ -861,8 +861,13 @@ void make_emu68_node()
         necessary_size = (necessary_size + 2 * 1024 * 1024 - 1) & ~(2 * 1024 * 1024 - 1);
 
         /* The reg[0] is the base address, reg[1] is the size */
-        if (reg[1] < necessary_size)
-            reg[1] = necessary_size;
+        if (mem != NULL)
+        {
+            uint32_t *reg = mem->op_value;
+
+            if (reg[1] < necessary_size)
+                reg[1] = necessary_size;
+        }
     }
 }
 
@@ -1470,9 +1475,15 @@ void boot(void *dtree)
     if (initramfs_loc != NULL && initramfs_size != 0)
     {
         void *image_start, *image_end;
-        void *fdt = (void*)(top_of_ram - ((dt_total_size() + 4095) & ~4095));
-        memcpy(fdt, dt_fdt_base(), dt_total_size());
-        top_of_ram -= (dt_total_size() + 4095) & ~4095;
+        /* The tree as it is now, not the blob of the firmware: a target may have added nodes to the tree or
+           replaced values in it (ranges, the memory left to the m68k) */
+        uint32_t fdt_size = 0;
+        uint32_t fdt_memory = 0;
+        void *fdt_built = dt_flatten(&fdt_size, dt_find_property(dt_find_node("/memory"), "reg"), &fdt_memory);
+        void *fdt = (void*)(top_of_ram - ((fdt_size + 4095) & ~4095));
+        memcpy(fdt, fdt_built, fdt_size);
+        tlsf_free(tlsf, fdt_built);
+        top_of_ram -= (fdt_size + 4095) & ~4095;
 
         if (initramfs_loc)
         {
@@ -1513,7 +1524,7 @@ void boot(void *dtree)
             e = dt_find_node("/memory");
             of_property_t *p = dt_find_property(e, "reg");
             /* Range starts at the copied device tree */
-            uint32_t *range = (uint32_t *)((uintptr_t)fdt + ((uintptr_t)p->op_value - (uintptr_t)dt_fdt_base()));
+            uint32_t *range = (uint32_t *)((uintptr_t)fdt + fdt_memory);
             int size_cells = dt_get_property_value_u32(e, "#size-cells", 1, TRUE);
             int address_cells = dt_get_property_value_u32(e, "#address-cells", 1, TRUE);
             int block_size = (size_cells + address_cells);

@@ -39,6 +39,11 @@ uint32_t EMIT_line2(struct TranslatorContext *ctx);
 uint32_t EMIT_line3(struct TranslatorContext *ctx);
 uint32_t EMIT_MUL_DIV(struct TranslatorContext *ctx, uint16_t opcode);
 
+void EMIT_JumpOnCondition(struct TranslatorContext *ctx, uint8_t m68k_condition, uint32_t distance, uint32_t *type);
+void EMIT_JumpOnFPUCondition(struct TranslatorContext *ctx, uint8_t fpu_condition, uint32_t distance, uint32_t *jump_type);
+uint8_t EMIT_TestCondition(struct TranslatorContext *ctx, uint8_t m68k_condition);
+uint8_t EMIT_TestFPUCondition(struct TranslatorContext *ctx, uint8_t m68k_condition);
+
 uint32_t GetSR_Line0(uint16_t opcode);
 uint32_t GetSR_Line1(uint16_t opcode);
 uint32_t GetSR_Line2(uint16_t opcode);
@@ -70,6 +75,7 @@ int M68K_GetLineDLength(uint16_t *insn_stream);
 int M68K_GetLineELength(uint16_t *insn_stream);
 int M68K_GetLineFLength(uint16_t *insn_stream);
 uint8_t SR_GetEALength(uint16_t *insn_stream, uint8_t ea, uint8_t imm_size);
+int FPSR_Update_Needed(uint16_t *ptr, int level);
 
 typedef uint32_t (*EMIT_Function)(struct TranslatorContext *ctx, uint16_t opcode);
 typedef void (*INTERPRET_Function)(uint32_t opcode);

@@ -136,14 +136,23 @@ double const __attribute__((used)) FPUConstants[128] = {
     [C_LG7] =       1.479819860511658591e-01,
 };
 
-double my_pow10(int exp);
-int my_log10(double v);
-
 double PackedToDouble(packed_t value)
 {
     double ret = 0.0;
     int exp = 0;
     uint64_t integer = 0;
+
+    /* Packed infinities and NaNs have the same representation as extended ones. */
+    if ((value.c[0] & 0x7f) == 0x7f && value.c[1] == 0xff)
+    {
+        union {
+            uint64_t u64;
+            double d;
+        } u;
+
+        u.u64 = Load96bit(0, (uintptr_t)&value);
+        return u.d;
+    }
 
     for (int i=4; i < 12; i++)
     {
@@ -158,6 +167,10 @@ double PackedToDouble(packed_t value)
         ret = -ret;
     if (value.c[0] & 0x40)
         exp = -exp;
+
+    /* Zero stays zero. With a large exponent it would be multiplied by infinity */
+    if (ret == 0.0)
+        return ret;
 
     ret = ret * exp10(exp);
 
@@ -200,61 +213,238 @@ struct rq FPU_FMOD(double dst, double src)
     return FPU_Remainder(dst, src, 1);
 }
 
+/* FSCALE for all cases which are not a single multiplication: large scale, infinity and NaN */
+double FPU_FSCALE(double value, double scale)
+{
+    /* Infinity is not a valid scale, NaN shall be propagated */
+    if (isnan(scale) || __builtin_isinf(scale))
+        return value + (scale - scale);
+
+    /* The scale is truncated. The limit is sufficient to bring any number to infinity or zero */
+    return scalbn(value, scale > 4096.0 ? 4096 : scale < -4096.0 ? -4096 : (int)scale);
+}
+
+/*
+    Large integers for the conversion of double to packed decimal, least significant word first. The largest one
+    is ten times 2^1074, the scale of the smallest double.
+*/
+#define BIG_WORDS   36
+
+struct BigInt {
+    int32_t     len;
+    uint32_t    word[BIG_WORDS];
+};
+
+/* v = m * 2^shift */
+static void Big_Set(struct BigInt *v, uint64_t m, int shift)
+{
+    v->len = shift / 32;
+    for (int i=0; i < v->len; i++)
+        v->word[i] = 0;
+
+    shift &= 31;
+    v->word[v->len++] = (uint32_t)(m << shift);
+    v->word[v->len++] = (uint32_t)((m << shift) >> 32);
+    v->word[v->len++] = shift ? (uint32_t)(m >> (64 - shift)) : 0;
+
+    while (v->len > 0 && v->word[v->len - 1] == 0)
+        v->len--;
+}
+
+static void Big_Mul(struct BigInt *v, uint32_t m)
+{
+    uint64_t carry = 0;
+
+    for (int i=0; i < v->len; i++)
+    {
+        carry += (uint64_t)v->word[i] * m;
+        v->word[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    if (carry)
+        v->word[v->len++] = (uint32_t)carry;
+}
+
+static void Big_MulPow10(struct BigInt *v, int exp)
+{
+    for (; exp >= 9; exp -= 9)
+        Big_Mul(v, 1000000000);
+    for (; exp > 0; exp--)
+        Big_Mul(v, 10);
+}
+
+static int Big_Cmp(const struct BigInt *a, const struct BigInt *b)
+{
+    if (a->len != b->len)
+        return a->len < b->len ? -1 : 1;
+
+    for (int i=a->len - 1; i >= 0; i--)
+        if (a->word[i] != b->word[i])
+            return a->word[i] < b->word[i] ? -1 : 1;
+
+    return 0;
+}
+
+/* a -= b, a must not be smaller than b */
+static void Big_Sub(struct BigInt *a, const struct BigInt *b)
+{
+    int64_t borrow = 0;
+
+    for (int i=0; i < a->len; i++)
+    {
+        borrow += (int64_t)a->word[i] - (i < b->len ? b->word[i] : 0);
+        a->word[i] = (uint32_t)borrow;
+        borrow >>= 32;
+    }
+    while (a->len > 0 && a->word[a->len - 1] == 0)
+        a->len--;
+}
+
+/*
+    Convert to packed decimal. With k > 0 the result has k significant digits, otherwise -k digits right of the
+    decimal point; always at least one and at most 17 digits. The digits are exact, the last one is rounded
+    according to the rounding mode of FPCR.
+*/
 packed_t DoubleToPacked(double value, int k)
 {
+    union {
+        double d;
+        uint64_t u64;
+    } u;
+    packed_t ret;
+    struct BigInt num, den;
+    uint8_t digit[17];
+    uint64_t fpcr;
+
     /* The packed-decimal k-factor is a signed seven-bit field. */
     k = (k & 0x3f) - (k & 0x40);
 
-    int exp = 0;
-    packed_t ret;
-    uint8_t c;
+    u.d = value;
+
+    const int negative = u.u64 >> 63;
+    int exp2 = (u.u64 >> 52) & 0x7ff;
+    uint64_t mant = u.u64 & 0x000fffffffffffffULL;
 
     ret.i[0] = 0;
     ret.i[1] = 0;
     ret.i[2] = 0;
 
-    int prec = k > 0 ? k - 1 : 4 - k;
-
-    if (value < 0)
-    {
-        value = -value;
+    if (negative)
         ret.c[0] |= 0x80;
-    }
 
-    if (prec > 16)
-        prec = 16;
-
-    exp = my_log10(value);
-    value /= my_pow10(exp);
-
-    c = (int)value;
-    ret.c[3] = c;
-
-    for(int i=0; i < prec; i++)
+    /* Infinity and NaN: all bits of the exponent set, mantissa as in extended format */
+    if (exp2 == 0x7ff)
     {
-        value = (value - c) * 10;
-        c = (int)value;
-        if (i & 1)
-            ret.c[4 + (i >> 1)] |= c;
-        else
-            ret.c[4 + (i >> 1)] |= c << 4;
+        ret.c[0] |= 0x7f;
+        ret.c[1] = 0xff;
+        if (mant)
+        {
+            ret.i[1] = 0x80000000 | (uint32_t)(mant >> 21);
+            ret.i[2] = (uint32_t)(mant << 11);
+        }
+        return ret;
     }
 
-    if (exp < 0) {
+    if (exp2 == 0 && mant == 0)
+        return ret;
+
+    /* |value| = mant * 2^exp2 */
+    if (exp2)
+        mant |= 0x0010000000000000ULL;
+    else
+        exp2 = 1;
+    exp2 -= 0x3ff + 52;
+
+    /* Decimal exponent, estimated from the binary one: log10(2) * 2^18 = 78913. It may be too small by one */
+    int exp = ((63 - __builtin_clzll(mant) + exp2) * 78913) >> 18;
+
+    /* |value| = num / den * 10^exp */
+    Big_Set(&num, mant, exp2 > 0 ? exp2 : 0);
+    Big_Set(&den, 1, exp2 < 0 ? -exp2 : 0);
+    if (exp > 0)
+        Big_MulPow10(&den, exp);
+    else
+        Big_MulPow10(&num, -exp);
+
+    struct BigInt den10 = den;
+    Big_Mul(&den10, 10);
+    if (Big_Cmp(&num, &den10) >= 0)
+    {
+        den = den10;
+        exp++;
+    }
+
+    int count = k > 0 ? k : exp + 1 - k;
+    if (count > 17)
+        count = 17;
+    if (count < 1)
+        count = 1;
+
+    for (int i=0; i < count; i++)
+    {
+        if (i > 0)
+            Big_Mul(&num, 10);
+
+        digit[i] = 0;
+        while (Big_Cmp(&num, &den) >= 0)
+        {
+            Big_Sub(&num, &den);
+            digit[i]++;
+        }
+    }
+
+    /* The rest is in num. FPCR of ARM has the rounding mode: 0 nearest, 1 plus, 2 minus, 3 zero */
+    if (num.len != 0)
+    {
+        int up = 0;
+
+        __asm__ volatile("mrs %0, FPCR":"=r"(fpcr));
+
+        switch ((fpcr >> 22) & 3)
+        {
+            case 0:
+                Big_Mul(&num, 2);
+                int cmp = Big_Cmp(&num, &den);
+                up = cmp > 0 || (cmp == 0 && (digit[count - 1] & 1));
+                break;
+            case 1:
+                up = !negative;
+                break;
+            case 2:
+                up = negative;
+                break;
+        }
+
+        if (up)
+        {
+            int i = count - 1;
+
+            while (i >= 0 && digit[i] == 9)
+                digit[i--] = 0;
+
+            if (i >= 0)
+                digit[i]++;
+            else
+            {
+                /* All digits were 9 */
+                digit[0] = 1;
+                exp++;
+            }
+        }
+    }
+
+    ret.c[3] = digit[0];
+    for (int i=1; i < count; i++)
+        ret.c[4 + ((i - 1) >> 1)] |= (i & 1) ? digit[i] << 4 : digit[i];
+
+    if (exp < 0)
+    {
         exp = -exp;
         ret.c[0] |= 0x40;
     }
 
-    ret.c[1] = exp % 10;
-    exp /= 10;
-    ret.c[1] |= (exp % 10) << 4;
-    exp /= 10;
-    ret.c[0] |= exp % 10;
-    exp /= 10;
-    
-    if (exp != 0) {
-        ret.c[2] |= (exp) << 4;
-    }
+    ret.c[0] |= exp / 100;
+    ret.c[1] = ((exp / 10) % 10) << 4 | (exp % 10);
 
     return ret;
 }
@@ -550,6 +740,84 @@ static const uint8_t IntTable[32] = {
     [30]= 0b0111110,
     [31]= 0b0111111,
 };
+
+/* Round the result of FSxxx instructions to single precision, the register keeps it as double */
+static void FPU_RoundToSingle(struct TranslatorContext *ctx, uint8_t reg)
+{
+    EMIT(ctx, 
+        fcvtsd(reg, reg),
+        fcvtds(reg, reg)
+    );
+}
+
+/*
+    FMOVEM.X with the register list in a data register. The address is counted in a temporary register and written
+    back at the end. In predecrement mode bit 0 of the list is FP0, otherwise it is FP7.
+*/
+static void EMIT_FMOVEM_Dynamic(struct TranslatorContext *ctx, uint16_t opcode, uint16_t opcode2, uint8_t base_reg)
+{
+    const uint8_t to_memory = (opcode2 >> 13) & 1;
+    const uint8_t mode = (opcode >> 3) & 7;
+    const uint8_t list_reg = RA_MapM68kRegister(ctx, (opcode2 >> 4) & 7);
+    const uint8_t address = RA_AllocARMRegister(ctx);
+
+    if (to_memory)
+        get_Save96(ctx);
+    else
+        get_Load96(ctx);
+
+    EMIT(ctx, 
+        mov_reg(address, base_reg),
+        str64_offset_preindex(31, 30, -16)
+    );
+
+    for (int i=0; i < 8; i++)
+    {
+        if (mode == 4) {
+            /* The last register is stored first, at the highest address */
+            uint8_t fp_reg = RA_MapFPURegister(ctx, 7 - i);
+
+            EMIT(ctx, 
+                tbz(list_reg, 7 - i, 5),
+                sub_immed(address, address, 12),
+                mov_reg(1, address),
+                mov_simd_to_reg(0, fp_reg, TS_D, 0),
+                blr(reg_Save96)
+            );
+        }
+        else if (to_memory) {
+            uint8_t fp_reg = RA_MapFPURegister(ctx, i);
+
+            EMIT(ctx, 
+                tbz(list_reg, 7 - i, 5),
+                mov_reg(1, address),
+                mov_simd_to_reg(0, fp_reg, TS_D, 0),
+                blr(reg_Save96),
+                add_immed(address, address, 12)
+            );
+        }
+        else {
+            uint8_t fp_reg = RA_MapFPURegisterForWrite(ctx, i);
+
+            EMIT(ctx, 
+                tbz(list_reg, 7 - i, 5),
+                mov_reg(1, address),
+                blr(reg_Load96),
+                mov_reg_to_simd(fp_reg, TS_D, 0, 0),
+                add_immed(address, address, 12)
+            );
+        }
+    }
+
+    EMIT(ctx, ldr64_offset_postindex(31, 30, 16));
+
+    if (mode == 3 || mode == 4) {
+        EMIT(ctx, mov_reg(base_reg, address));
+        RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
+    }
+
+    RA_FreeARMRegister(ctx, address);
+}
 
 /* Allocates FPU register and fetches data according to the R/M field of the FPU opcode */
 void FPU_FetchData(struct TranslatorContext *ctx, uint8_t *reg, uint16_t opcode,
@@ -2052,6 +2320,37 @@ void __attribute__((used)) __trampoline_icache_invalidate(void)
     __asm__ volatile(".globl trampoline_icache_invalidate\ntrampoline_icache_invalidate: bl invalidate_instruction_cache\n\tbr x0");
 }
 
+static void emitFPUResultFlags(struct TranslatorContext *ctx, uint8_t fpsr, uint8_t fp_src)
+{
+    uint8_t value = RA_AllocARMRegister(ctx);
+    uint8_t flags = RA_AllocARMRegister(ctx);
+
+    host_flags = 0;
+
+    /* Shift the sign into carry and test the magnitude for zero. */
+    EMIT(ctx,
+        mov_simd_to_reg(value, fp_src, TS_D, 0),
+        adds64_reg(value, value, value, LSL, 0),
+        cset(flags, A64_CC_CS),
+        lsl(flags, flags, 1),
+        cinc(flags, flags, A64_CC_EQ),
+        bfi(fpsr, flags, FPSRB_Z, 2)
+    );
+
+    /* Magnitudes above infinity are NaNs. Encode I:NAN as 2 for
+       infinity, 1 for NaN and 0 for finite operands. */
+    EMIT(ctx,
+        mov64_immed_u16(flags, 0xffe0, 3),
+        cmp64_reg(value, flags, LSL, 0),
+        cset(flags, A64_CC_CS),
+        cinc(flags, flags, A64_CC_EQ),
+        bfi(fpsr, flags, FPSRB_NAN, 2)
+    );
+
+    RA_FreeARMRegister(ctx, flags);
+    RA_FreeARMRegister(ctx, value);
+}
+
 uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[0]);
@@ -2136,12 +2435,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
         EMIT(ctx, fabsd(fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -2152,8 +2452,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FADD */
@@ -2170,12 +2469,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
         EMIT(ctx, faddd(fp_dst, fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -2188,8 +2488,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /*
@@ -2796,6 +3095,10 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT(ctx, fdivd(fp_dst, fp_dst, fp_src));
 
+        /* FSDIV */
+        if ((opcode2 & 0x44) == 0x40)
+            FPU_RoundToSingle(ctx, fp_dst);
+
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
@@ -2807,8 +3110,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FSGLDIV */
@@ -2837,8 +3139,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FSINCOS */
@@ -2888,8 +3189,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst_sin));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst_sin);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -2914,8 +3214,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FGETEXP */
@@ -2928,12 +3227,29 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
-        EMIT(ctx, 
+        EMIT(ctx,
             mov_simd_to_reg(tmp, fp_src, TS_D, 0),
-            ror64(tmp, tmp, 52),
-            and_immed(tmp, tmp, 11, 0),
+            ubfx64(tmp, tmp, 52, 11),
+            cbz(tmp, 6),
+            cmp_immed(tmp, 0x7ff),
+            b_cc(A64_CC_EQ, 13),
             sub_immed(tmp, tmp, 0x3ff),
-            scvtf_32toD(fp_dst, tmp)
+            scvtf_32toD(fp_dst, tmp),
+            b(11),
+
+            /* A subnormal with its top bit at n has exponent n - 1074. */
+            mov_simd_to_reg(tmp, fp_src, TS_D, 0),
+            ands64_immed(tmp, tmp, 63, 0, 1),
+            b_cc(A64_CC_EQ, 5),
+            clz64(tmp, tmp),
+            add_immed(tmp, tmp, 1074 - 63),
+            neg_reg(tmp, tmp, LSL, 0),
+            b(-8),
+
+            /* Preserve signed zero. Infinity and NaN give NaN. */
+            fcpyd(fp_dst, fp_src),
+            b(2),
+            fsubd(fp_dst, fp_src, fp_src)
         );
 
         RA_FreeFPURegister(ctx, fp_src);
@@ -2946,8 +3262,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FGETMAN */
@@ -2960,13 +3275,32 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
-        EMIT(ctx, 
+        uint8_t exp = RA_AllocARMRegister(ctx);
+
+        EMIT(ctx,
             mov_simd_to_reg(tmp, fp_src, TS_D, 0),
+            ubfx64(exp, tmp, 52, 11),
+            cbz(exp, 7),
+            cmp_immed(exp, 0x7ff),
+            b_cc(A64_CC_EQ, 12),
             bic64_immed(tmp, tmp, 11, 12, 1),
             orr64_immed(tmp, tmp, 10, 12, 1),
-            mov_reg_to_simd(fp_dst, TS_D, 0, tmp)
+            mov_reg_to_simd(fp_dst, TS_D, 0, tmp),
+            b(9),
+
+            /* Preserve zero or normalize a subnormal without changing its sign. */
+            lsl64(exp, tmp, 1),
+            cbz_64(exp, -3),
+            clz64(exp, exp),
+            sub_immed(exp, exp, 10),
+            lslv64(exp, tmp, exp),
+            bfxil64(tmp, exp, 0, 52),
+            b(-10),
+
+            fsubd(fp_dst, fp_src, fp_src)
         );
 
+        RA_FreeARMRegister(ctx, exp);
         RA_FreeFPURegister(ctx, fp_src);
         RA_FreeARMRegister(ctx, tmp);
 
@@ -2977,8 +3311,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FINTRZ */
@@ -3001,47 +3334,100 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FSCALE */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0026)
     {
         uint8_t int_src = 0xff;
+        uint8_t int_size = 0;
         uint8_t fp_src = 0xff;
         uint8_t fp_dst = (opcode2 >> 7) & 7;
+        uint32_t *nan_exit = NULL;
+        uint32_t *range_exit = NULL;
 
-        switch ((opcode2 >> 10) & 7)
+        union {
+            uint64_t u64;
+            uint16_t u16[4];
+        } u;
+
+        u.u64 = (uintptr_t)FPU_FSCALE;
+
+        /* Integer source? If R/M is zero, the field is number of the source register */
+        switch ((opcode2 >> 10) & 0x17)
         {
-            case 0:
-                fp_src = RA_AllocFPURegister(ctx);
-                EMIT_LoadFromEffectiveAddress(ctx, 4, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
-                break;
-            case 4:
-                fp_src = RA_AllocFPURegister(ctx);
-                EMIT_LoadFromEffectiveAddress(ctx, 0x80 | 2, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
-                break;
-            case 6:
-                fp_src = RA_AllocFPURegister(ctx);
-                EMIT_LoadFromEffectiveAddress(ctx, 0x80 | 1, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
-                break;
-            default:
-                int_src = RA_AllocARMRegister(ctx);
-                FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
-                EMIT(ctx, fcvtzs_Dto32(int_src, fp_src));
-                break;
+            case 0x10: int_size = 4; break;
+            case 0x14: int_size = 0x80 | 2; break;
+            case 0x16: int_size = 0x80 | 1; break;
         }
-      
+
+        if (int_size) {
+            EMIT_LoadFromEffectiveAddress(ctx, int_size, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
+        }
+        else {
+            FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
+        }
+
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
+        /* Multiply by 2^scale, v0 and x1 are scratch registers. Everything special is left for FPU_FSCALE */
+        if (!int_size) {
+            int_src = RA_AllocARMRegister(ctx);
+
+            EMIT(ctx, fcmpd(fp_src, fp_src));
+            nan_exit = ctx->tc_CodePtr;
+            EMIT(ctx, 
+                b_cc(A64_CC_VS, 0),
+                fcvtzs_Dto32(int_src, fp_src)
+            );
+        }
+
+        /* Scale in range from -1022 to 1023 gives a normalized factor */
         EMIT(ctx, 
-            add_immed(int_src, int_src, 0x3ff),
-            lsl64(int_src, int_src, 52),
-            bic64_immed(int_src, int_src, 1, 1, 1),
-            mov_reg_to_simd(fp_src, TS_D, 0, int_src),
-            fmuld(fp_dst, fp_dst, fp_src)
+            add_immed(1, int_src, 1022),
+            cmp_immed(1, 2045)
         );
+        range_exit = ctx->tc_CodePtr;
+        EMIT(ctx, 
+            b_cc(A64_CC_HI, 0),
+            add_immed(1, 1, 1),
+            lsl64(1, 1, 52),
+            mov_reg_to_simd(0, TS_D, 0, 1),
+            fmuld(fp_dst, fp_dst, 0)
+        );
+        uint32_t *done = ctx->tc_CodePtr;
+        EMIT(ctx, b(0));
+
+        if (nan_exit)
+            *nan_exit = b_cc(A64_CC_VS, ctx->tc_CodePtr - nan_exit);
+        *range_exit = b_cc(A64_CC_HI, ctx->tc_CodePtr - range_exit);
+
+        if (int_size) {
+            EMIT(ctx, scvtf_32toD(1, int_src));
+        }
+        else {
+            EMIT(ctx, fcpyd(1, fp_src));
+        }
+
+        EMIT(ctx, fcpyd(0, fp_dst));
+
+        EMIT_SaveRegFrame(ctx, RA_GetTempAllocMask() | REG_PROTECT);
+
+        EMIT(ctx, 
+            mov64_immed_u16(0, u.u16[3], 0),
+            movk64_immed_u16(0, u.u16[2], 1),
+            movk64_immed_u16(0, u.u16[1], 2),
+            movk64_immed_u16(0, u.u16[0], 3),
+
+            blr(0),
+
+            fcpyd(fp_dst, 0)
+        );
+
+        EMIT_RestoreRegFrame(ctx, RA_GetTempAllocMask() | REG_PROTECT);
+
+        *done = b(ctx->tc_CodePtr - done);
 
         RA_FreeARMRegister(ctx, int_src);
         RA_FreeFPURegister(ctx, fp_src);
@@ -3053,8 +3439,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FLOGN */
@@ -3101,8 +3486,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3163,8 +3547,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0))
         {
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3213,8 +3596,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3263,8 +3645,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3313,8 +3694,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3363,8 +3743,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3413,8 +3792,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3463,8 +3841,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3513,8 +3890,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3563,8 +3939,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3613,8 +3988,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3663,8 +4037,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3713,8 +4086,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3763,8 +4135,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3813,8 +4184,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3863,8 +4233,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3913,8 +4282,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -3947,14 +4315,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             FPU_FetchData(ctx, &fp_dst, opcode, opcode2, &ext_count, 0);
         }
 
+        // FSMOVE (Needed by e.g. https://www.pouet.net/prod.php?which=74668)
         if (precision == 4)
-        {
-            // FSMOVE (Needed by e.g. https://www.pouet.net/prod.php?which=74668)
-            EMIT(ctx, 
-                fcvtsd(fp_dst, fp_dst),
-                fcvtds(fp_dst, fp_dst)
-            );
-        }
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
@@ -3964,8 +4327,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FMOVE to MEM */
@@ -4222,6 +4584,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xc700) == 0xc000)
     {
         char dir = (opcode2 >> 13) & 1;
+        uint8_t is_dynamic = (opcode2 >> 11) & 1;
         uint8_t base_reg = 0xff;
 
         if (dir) { /* FPn to memory */
@@ -4232,8 +4595,11 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             else
                 EMIT_LoadFromEffectiveAddress(ctx, 0, &base_reg, opcode & 0x3f, &ext_count, 1, NULL);
 
-            /* Pre index? Note - dynamic mode not supported yet! using double mode instead of extended! */
-            if (mode == 4) {
+            if (is_dynamic && mode != 3) {
+                EMIT_FMOVEM_Dynamic(ctx, opcode, opcode2, base_reg);
+            }
+            /* Pre index? */
+            else if (mode == 4) {
                 
                 int size = 0;
                 int cnt = 0;
@@ -4298,8 +4664,11 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             else
                 EMIT_LoadFromEffectiveAddress(ctx, 0, &base_reg, opcode & 0x3f, &ext_count, 1, NULL);
 
-            /* Post index? Note - dynamic mode not supported yet! using double mode instead of extended! */
-            if (mode == 3) {
+            if (is_dynamic && mode != 4) {
+                EMIT_FMOVEM_Dynamic(ctx, opcode, opcode2, base_reg);
+            }
+            /* Post index? */
+            else if (mode == 3) {
                 get_Load96(ctx);
                 EMIT(ctx, str64_offset_preindex(31, 30, -16));
 
@@ -4373,12 +4742,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
         EMIT(ctx, fmuld(fp_dst, fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -4391,8 +4761,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FSGLMUL */
@@ -4421,8 +4790,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FNEG */
@@ -4439,12 +4807,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
         EMIT(ctx, fnegd(fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -4455,8 +4824,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FTST */
@@ -4466,18 +4834,16 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
 
-        EMIT(ctx, fcmpzd(fp_src));
-
-        RA_FreeFPURegister(ctx, fp_src);
-
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
 
         if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0))
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_src);
         }
+
+        RA_FreeFPURegister(ctx, fp_src);
     }
     /*
         FTRAPcc. Its encoding is FScc with the EA field 111:010/011/100, which is not a valid
@@ -4708,12 +5074,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
         EMIT(ctx, fsqrtd(fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -4724,8 +5091,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FSUB */
@@ -4742,12 +5108,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
         EMIT(ctx, fsubd(fp_dst, fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -4760,8 +5127,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
     }
     /* FSIN */
@@ -4808,8 +5174,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
@@ -4858,8 +5223,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
 
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
+            emitFPUResultFlags(ctx, fpsr, fp_dst);
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
