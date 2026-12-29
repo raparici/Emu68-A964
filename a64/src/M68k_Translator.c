@@ -20,6 +20,9 @@
 #include "disasm.h"
 #include "cache.h"
 #include "globals.h"
+#ifdef BIGMIG_DE25
+#include "de25_itc.h"
+#endif
 
 #if SET_FEATURES_AT_RUNTIME
 features_t Features;
@@ -215,6 +218,11 @@ static inline int M68K_IsHostFlagsProducer(uint16_t opcode)
 
 static inline int M68K_KeepHostFlags(uint16_t prev, uint16_t opcode)
 {
+#ifdef BIGMIG_DE25
+    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_NZCV)
+        return 0;
+#endif
+
     return M68K_IsHostFlagsConsumer(opcode) && M68K_IsHostFlagsProducer(prev);
 }
 
@@ -398,6 +406,14 @@ uint32_t val_FPIAR;
 static void EMIT_SyncContext(struct TranslatorContext *ctx, uint32_t insn_fixup);
 static void EMIT_ChainJump(struct TranslatorContext *ctx, uint16_t *target);
 
+#ifdef BIGMIG_DE25
+static inline bool bm25_exit_unchained(struct TranslatorContext *ctx, uint16_t *pc)
+{
+    uint32_t jc2 = __m68k_state->JIT_CONTROL2;
+    return (jc2 & BM25_JC2F_NO_CHAIN) || ((jc2 & BM25_JC2F_NO_INLOOP) && ctx->tc_OrigM68kCodePtr == pc);
+}
+#endif
+
 uint32_t M68K_GetLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
 uint32_t M68K_GetLoopEntryInsn(struct TranslatorContext *ctx, uint16_t *target);
 
@@ -410,10 +426,19 @@ uint32_t EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_fixup, uint
     /* An iteration through a loop entry runs the instructions from the entry on, not from the unit start */
     uint32_t first_insn = (ctx->tc_OrigM68kCodePtr == pc) ? 0 : M68K_GetLoopEntryInsn(ctx, pc);
     bool inner_loop = loop_fixup != 0;
+#ifdef BIGMIG_DE25
+    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_INLOOP) inner_loop = FALSE;
+#endif
 
     /* Exit to any other known address is chained with the unit translated for that address */
     if (!inner_loop) {
         EMIT_SyncContext(ctx, insn_fixup);
+#ifdef BIGMIG_DE25
+        if (bm25_exit_unchained(ctx, pc)) {
+            EMIT(ctx, bx_lr());
+            return 0;
+        }
+#endif
         EMIT_ChainJump(ctx, pc);
 
         return 0;
@@ -501,6 +526,40 @@ static void EMIT_SyncContext(struct TranslatorContext *ctx, uint32_t insn_fixup)
     }
 }
 
+#ifdef BIGMIG_DE25
+int EMIT_KnownTargetExit(struct TranslatorContext *ctx, uint16_t *pc)
+{
+    if ((__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_KNOWNJMP) || bm25_exit_unchained(ctx, pc))
+        return 0;
+
+    EMIT_SyncContext(ctx, 1);
+    EMIT_ChainJump(ctx, pc);
+
+    return 1;
+}
+
+int EMIT_IndirectExit(struct TranslatorContext *ctx)
+{
+    uint32_t w[BM25_ITC_PROBE_WORDS];
+
+    _Static_assert(__builtin_offsetof(struct M68KState, BM25_ITC) % 8 == 0
+                   && __builtin_offsetof(struct M68KState, BM25_ITC) < 32768, "ldr x1, [x0, #BM25_ITC] must encode");
+
+    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_ITC)
+        return 0;
+
+    EMIT_SyncContext(ctx, 1);
+
+    const unsigned n = bm25_itc_probe_words(w, __builtin_offsetof(struct M68KState, BM25_ITC),
+                                            __builtin_offsetof(struct M68KState, JIT_EPOCH),
+                                            __builtin_offsetof(struct M68KState, INT64));
+    for (unsigned i = 0; i < n; i++)
+        EMIT(ctx, w[i]);
+
+    return 1;
+}
+#endif
+
 void EMIT_LocalExitNoLoop(struct TranslatorContext *ctx, uint32_t insn_fixup)
 {
     EMIT_SyncContext(ctx, insn_fixup);
@@ -558,6 +617,10 @@ static uint16_t *loop_entry_request;
 /* The translation goes on at target after a backward branch: make it a loop entry */
 void M68K_RequestLoopEntry(struct TranslatorContext *ctx, uint16_t *target)
 {
+#ifdef BIGMIG_DE25
+    if (__m68k_state->JIT_CONTROL2 & (BM25_JC2F_NO_BACKEDGE | BM25_JC2F_NO_INLOOP))
+        return;
+#endif
     if (target != ctx->tc_OrigM68kCodePtr)
         loop_entry_request = target;
 }
@@ -676,6 +739,11 @@ static void M68K_PrepareHostOnlyFlags(struct TranslatorContext *ctx, uint16_t op
     if (!M68K_IsHostFlagsProducer(opcode))
         return;
 
+#ifdef BIGMIG_DE25
+    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_NZCV)
+        return;
+#endif
+
     uint16_t *next = ctx->tc_M68kCodePtr + M68K_GetINSNLength(ctx->tc_M68kCodePtr);
     uint16_t next_opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)next);
 
@@ -720,6 +788,37 @@ static int M68K_MayMoveOverlay(uint16_t *insn, uint32_t count)
 
     return 0;
 }
+
+#ifdef BIGMIG_DE25
+static int M68K_IsIntenaEnable(uint16_t *insn, uint32_t count)
+{
+    while (count--)
+    {
+        uint16_t op = cache_read_16(ICACHE, (uintptr_t)insn);
+
+        if (op == 0x33fc)
+        {
+            uint16_t imm = cache_read_16(ICACHE, (uintptr_t)&insn[1]);
+            uint32_t a = ((uint32_t)cache_read_16(ICACHE, (uintptr_t)&insn[2]) << 16) | cache_read_16(ICACHE, (uintptr_t)&insn[3]);
+
+            if ((imm & 0xc000) == 0xc000 && a == 0x00dff09a)
+                return 1;
+        }
+        else if (op == 0x23fc)
+        {
+            uint32_t imm = ((uint32_t)cache_read_16(ICACHE, (uintptr_t)&insn[1]) << 16) | cache_read_16(ICACHE, (uintptr_t)&insn[2]);
+            uint32_t a = ((uint32_t)cache_read_16(ICACHE, (uintptr_t)&insn[3]) << 16) | cache_read_16(ICACHE, (uintptr_t)&insn[4]);
+
+            if ((a == 0x00dff09a && ((imm >> 16) & 0xc000) == 0xc000) || (a == 0x00dff098 && (imm & 0xc000) == 0xc000))
+                return 1;
+        }
+
+        insn += M68K_GetINSNLength(insn);
+    }
+
+    return 0;
+}
+#endif
 
 static void M68K_MakeLoopEntry(struct TranslatorContext *ctx)
 {
@@ -906,6 +1005,12 @@ static inline uintptr_t M68K_TranslatePass(struct TranslatorContext *ctx)
         if (!break_loop && !soft_break && M68K_MayMoveOverlay(in_code, insn_consumed))
             soft_break = TRUE;
 
+#ifdef BIGMIG_DE25
+        if (!break_loop && !soft_break && !(__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_ENBRK)
+            && M68K_IsIntenaEnable(in_code, insn_consumed))
+            soft_break = TRUE;
+#endif
+
         /* A fused group of instructions: its host flags are not known to be the first one's */
         if (insn_consumed != 1)
             prev_opcode = 0;
@@ -1087,6 +1192,9 @@ static inline uintptr_t M68K_TranslatePass(struct TranslatorContext *ctx)
         jit_scratch_exhausted = 1;
 
     if (ctx->tc_OrigM68kCodePtr != ctx->tc_M68kCodePtr) inner_loop = FALSE;
+#ifdef BIGMIG_DE25
+    if (__m68k_state->JIT_CONTROL2 & BM25_JC2F_NO_INLOOP) inner_loop = FALSE;
+#endif
 
     uint32_t *out_code = ctx->tc_CodePtr;
     uint32_t *tmpptr = ctx->tc_CodePtr;
@@ -1132,6 +1240,10 @@ static inline uintptr_t M68K_TranslatePass(struct TranslatorContext *ctx)
     /* If translation has not stopped at a jump to unknown location, the unit ends at known address */
     if (break_loop || inner_loop)
         EMIT(ctx, bx_lr());
+#ifdef BIGMIG_DE25
+    else if (bm25_exit_unchained(ctx, ctx->tc_M68kCodePtr))
+        EMIT(ctx, bx_lr());
+#endif
     else
         EMIT_ChainJump(ctx, ctx->tc_M68kCodePtr);
     
@@ -1463,6 +1575,9 @@ struct M68KTranslationUnit *M68K_VerifyUnitCRC32(struct M68KTranslationUnit *uni
             __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
 
             unit = NULL;
+#ifdef BIGMIG_DE25
+            __m68k_state->JIT_EPOCH++;
+#endif
         }
     }
 

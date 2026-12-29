@@ -31,7 +31,7 @@ int snprintf(char *buf, size_t n, const char *format, ...)
     char *p = buf;
     va_list v;
     va_start(v, format);
-    vkprintf_pc(putc_sn, &p, format, v);
+    vkprintf_raw(putc_sn, &p, format, v);
     va_end(v);
     return (int)(p - buf);
 }

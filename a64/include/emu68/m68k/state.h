@@ -103,6 +103,9 @@ struct M68KState
     volatile uint8_t * PPC_EE_FLAG;
 
     uint64_t JIT_EPOCH;
+#ifdef BIGMIG_DE25
+    void *   BM25_ITC;
+#endif
 };
 
 #define CACR_DE 0x80000000

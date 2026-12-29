@@ -30,6 +30,10 @@
 
 #define jit_tlsf DO_NOT_USE_jit_tlsf
 
+#if defined(BIGMIG_DE25) && !defined(BM25_PPC_QUIET)
+#define BM25_PPC_QUIET 1
+#endif
+
 namespace Emu68::PPC {
 
 LRUCache __used__ cache __attribute__((aligned(64)));
@@ -208,6 +212,11 @@ static inline struct PPCState *getCTX()
     return ctx;
 }
 
+extern "C" void __attribute__((weak)) ppc_platform_poll(volatile uint64_t *ints)
+{
+    (void)ints;
+}
+
 void PPCMainLoop()
 {
     struct PPCState *ctx = GET_HOST_CTX();
@@ -223,8 +232,10 @@ void PPCMainLoop()
 
     /* The JIT loop is running forever */
     while(1)
-    {   
+    {
         ctx = GET_HOST_CTX();
+
+        ppc_platform_poll(&ctx->INT64);
 
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
@@ -258,7 +269,12 @@ void PPCMainLoop()
                 }
             }
 
-            if (vector == 0x500) ctx->INT.EXT = 0;
+            if (vector == 0x500) {
+                ctx->INT.EXT = 0;
+#ifdef BIGMIG_DE25
+                __asm__ volatile("dmb ish" ::: "memory");
+#endif
+            }
 
             if (vector) {
                 /*
@@ -402,6 +418,26 @@ extern "C" void InitPPC()
     Emu68::PPC::local_state = (struct Emu68::PPC::PPCLocalState *)tlsf_malloc(tlsf, sizeof(Emu68::PPC::PPCLocalState)*(JCCB_INSN_DEPTH_MASK + 1)*2);
     kprintf("[PPC] ICache array at %p\n", Emu68::PPC::ICache);
 
+#if defined(BIGMIG_DE25) && BM25_PPC_QUIET
+    {
+        /* The ROM kernel's kprintf: the only function that opens with stwu r1,-384(r1) */
+        uint8_t *rom = Emu68::PPC::ppc_rom_img;
+        uint32_t at = 0, hits = 0;
+        for (uint32_t i = 0; i + 4 <= Emu68::PPC::ppc_rom_img_len; i += 4) {
+            if (rom[i] == 0x94 && rom[i + 1] == 0x21 && rom[i + 2] == 0xfe && rom[i + 3] == 0x80) {
+                at = i;
+                hits++;
+            }
+        }
+        if (hits == 1) {
+            uint8_t *k = &rom[at];
+            k[0] = 0x4e; k[1] = 0x80; k[2] = 0x00; k[3] = 0x20;
+            kprintf("[PPC] kernel kprintf off at +0x%x (BM25_PPC_QUIET)\n", at);
+        } else {
+            kprintf("[PPC] kernel kprintf NOT patched: its prologue found %u times\n", hits);
+        }
+    }
+#endif
     kprintf("[PPC] Mapping PPC ROM at 0x%08x - 0x%08x\n", 0xfff00000, 0xfff00000 + Emu68::PPC::ppc_rom_img_len - 1);
     kprintf("[PPC] Mapping PPC boot stack at 0x%08x - 0x%08x\n", 0xfff00000 - sizeof(Emu68::PPC::ppc_tmp_stack), 0xfff00000 - 1);
     mmu_map(mmu_virt2phys((uintptr_t)Emu68::PPC::ppc_rom_img), 0xfff00000, Emu68::PPC::ppc_rom_img_len, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
@@ -623,6 +659,24 @@ extern "C" void StartupPPC()
         __atomic_store_n(&g_ppc_run_state, PPC_PARKED, __ATOMIC_RELEASE);
     }
 }
+
+#ifdef BIGMIG_DE25
+/*
+    The DE25-Nano board restarts the PPC kernel by entering StartupPPC again, which starts the JIT
+    epoch from 0. Every translation unit goes first, as when PPCMainLoop returns above.
+*/
+extern "C" void bm25_ppc_jit_flush(void)
+{
+    Emu68::PPC::jit_ppc.reset();
+    Emu68::PPC::LRU.clear();
+    for (auto &b: Emu68::PPC::ICache) {
+        b.clear();
+    }
+}
+
+static_assert(__builtin_offsetof(Emu68::PPC::PPCState, MSR) == __builtin_offsetof(Emu68::PPC::PPCState, INT64) + 16,
+    "the DE25-Nano board reads MSR at INT64 + 16");
+#endif
 
 extern "C" void PPCReportInterrupt(int interrupt)
 {

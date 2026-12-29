@@ -201,7 +201,7 @@ void vkprintf(const char * restrict format, va_list args)
     __asm__ volatile("mrs %0, DAIF; msr daifset, #6" : "=r"(daif) :: "memory");
     while (__atomic_test_and_set(&print_lock, __ATOMIC_ACQUIRE))
         __asm__ volatile("yield");
-    vkprintf_pc(putByte, NULL, format, args);
+    vkprintf_raw(putByte, NULL, format, args);  /* the ring's lines as before v26.0, without its time stamps */
     ring_flush();                       /* a kprintf without its newline is published too */
     __atomic_clear(&print_lock, __ATOMIC_RELEASE);
     __asm__ volatile("msr DAIF, %0" :: "r"(daif) : "memory");
@@ -403,12 +403,13 @@ void platform_init()
         bm25_seam_va = DEV_VA + pa;
         bm25_seam_size = size;
         uint64_t mair;
-#define BM25_ASSERT_MAIR4 380u
+        /* Device-nGnRnE (0x00) in MAIR slot 5: upstream's slots end at 4 (Device-GRE since v26.0) */
+#define BM25_ASSERT_MAIR5 380u
         __asm__ volatile("mrs %0, MAIR_EL1" : "=r"(mair));
-        if ((mair >> 32) & 0xFFu)
-            bm25_park(BM25_PK_ASSERT, BM25_ASSERT_MAIR4, (uint32_t)(mair >> 32), (uint32_t)mair, 0);
+        if ((mair >> 40) & 0xFFu)
+            bm25_park(BM25_PK_ASSERT, BM25_ASSERT_MAIR5, (uint32_t)(mair >> 32), (uint32_t)mair, 0);
         if (size >= 0x2000000)
-            mmu_map(pa + 0x1000000, DEV_VA + pa + 0x1000000, 0x1000000, MMU_ACCESS | MMU_ATTR(4), 0);
+            mmu_map(pa + 0x1000000, DEV_VA + pa + 0x1000000, 0x1000000, MMU_ACCESS | MMU_ATTR(5), 0);
     }
 
     if (bm25_bigmig_prop("uart", &pa, &size) && (size == 1 || size == 2)) {

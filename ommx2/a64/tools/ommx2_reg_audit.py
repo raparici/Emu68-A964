@@ -27,6 +27,8 @@ ALLOW = [
     re.compile(r"^_ZN5Emu683PPC"),              # the PPC core: v22-v26 are its GPR file; not run on this core
     re.compile(r"^ommx2_file_(zero|save|load)$"),   # ommx2_emit.c: the leaf routines that ARE the file's save/load/zero
     re.compile(r"^ommx2_bank_"),                # ommx2_banks.c: the per-task bank switch (through the three above)
+    re.compile(r"^(get|set)_fpn_as_(double|single)$"),  # a64 vectors.c (upstream v26.0): a data abort's FP load or store
+                                                #   reads or writes the one v-register the faulting instruction names
 ]
 # upstream's MainLoop zeroes the low half of v28 ONCE at its entry (a64/src/ExecutionLoop.c:308, inline asm
 # `mov v28.d[0], xzr`): before any guest code runs, when the vector file is zero anyway.  Allowed as exactly that.

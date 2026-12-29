@@ -32,6 +32,17 @@
 #define JC2_CHIP_SLOWDOWN_RATIO_MASK    0x07
 #define JC2B_BLITWAIT                   11
 #define JC2F_BLITWAIT                   (1 << JC2B_BLITWAIT)
+#ifdef BIGMIG_DE25
+#define BM25_JC2F_NO_INLOOP             (1 << 16)
+#define BM25_JC2F_NO_CHAIN              (1 << 17)
+#define BM25_JC2F_NO_BACKEDGE           (1 << 18)
+#define BM25_JC2F_NO_FWDSKIP            (1 << 19)
+#define BM25_JC2F_NO_NZCV               (1 << 20)
+#define BM25_JC2F_NO_KNOWNJMP           (1 << 21)
+#define BM25_JC2F_NO_INTFOLD            (1 << 22)
+#define BM25_JC2F_NO_ENBRK              (1 << 23)
+#define BM25_JC2F_NO_ITC                (1 << 24)
+#endif
 #define JC2B_INT_FROM_ARM               29
 #define JC2F_INT_FROM_ARM               (1 << JC2B_INT_FROM_ARM)
 #define JC2B_INT_FROM_PPC               30

@@ -49,8 +49,8 @@ static int zu_readable(uintptr_t a)
 }
 static inline int zu_is_head(uintptr_t h)
 {
-    const uintptr_t c = h + offsetof(struct M68KTranslationUnit, mt_ARMCode);
-    return *(const volatile uint64_t *)(h + offsetof(struct M68KTranslationUnit, mt_ARMEntryPoint)) == (c | ZU_X);
+    const uintptr_t c = h + offsetof(struct M68KTranslationUnit, mt_HostCode);
+    return *(const volatile uint64_t *)(h + offsetof(struct M68KTranslationUnit, mt_HostEntryPoint)) == (c | ZU_X);
 }
 static const struct M68KTranslationUnit *zu_scan(uint64_t elr)
 {
@@ -58,8 +58,8 @@ static const struct M68KTranslationUnit *zu_scan(uint64_t elr)
         return NULL;
     const uintptr_t d = elr & ~ZU_X;
     for (uintptr_t c = d & ~63ull; d - c < ZU_SCAN; c -= 64u) {
-        const uintptr_t h = c - offsetof(struct M68KTranslationUnit, mt_ARMCode);
-        if (!zu_readable(h + offsetof(struct M68KTranslationUnit, mt_ARMEntryPoint)))
+        const uintptr_t h = c - offsetof(struct M68KTranslationUnit, mt_HostCode);
+        if (!zu_readable(h + offsetof(struct M68KTranslationUnit, mt_HostEntryPoint)))
             return NULL;
         if (zu_is_head(h))
             return (const struct M68KTranslationUnit *)h;

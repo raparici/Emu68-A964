@@ -161,6 +161,10 @@ void EMIT_LoadFromEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, 
 void EMIT_StoreToEffectiveAddress(struct TranslatorContext *ctx, uint8_t size, uint8_t *arm_reg, uint8_t ea, uint8_t *ext_words, int sign_extend);
 void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...);
 uint32_t EMIT_LocalExit(struct TranslatorContext *ctx, uint32_t insn_count_fixup, uint16_t *pc);
+#ifdef BIGMIG_DE25
+int EMIT_KnownTargetExit(struct TranslatorContext *ctx, uint16_t *pc);
+int EMIT_IndirectExit(struct TranslatorContext *ctx);
+#endif
 void M68K_RequestLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
 uint32_t M68K_GetLoopEntry(struct TranslatorContext *ctx, uint16_t *target);
 void M68K_RequestJoin(struct TranslatorContext *ctx, uint16_t *target, uint32_t *branch, uint32_t type);

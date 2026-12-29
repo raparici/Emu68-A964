@@ -60,7 +60,7 @@ static void __attribute__((noreturn, noinline, cold)) ppc_poll_leave(volatile ui
         bm25_ppc_off();
     uint32_t pc;
     __asm__ volatile("mov %w0, w18" : "=r"(pc));
-    bm25_ppc_restart3(pc, *(volatile uint32_t *)((uintptr_t)ints + 8u));
+    bm25_ppc_restart3(pc, *(volatile uint32_t *)((uintptr_t)ints + 16u));      /* MSR, after INT64 and JIT_EPOCH */
 }
 
 void ppc_platform_poll(volatile uint64_t *ints)

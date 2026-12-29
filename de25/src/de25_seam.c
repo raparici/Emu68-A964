@@ -1113,6 +1113,14 @@ void ps_reset_state_machine() { }
 
 void ps_housekeeper() { while (1) __asm__ volatile("wfe"); }
 
+/* Upstream's soft reset (dadf0a0) calls this from MainLoop when INTF.RESET is set, which PiStorm's housekeeper does on
+   the Amiga's /RST. Nothing sets it on this board: the guest's RESET instruction comes through ps_send_reset(). */
+void ps_handle_kbreset(struct M68KState *ctx)
+{
+    ctx->INTF.RESET = 0;
+    kprintf("[DE25] ps_handle_kbreset: INTF.RESET set, but nothing on this board sets it; cleared\n");
+}
+
 unsigned int ps_get_ipl_zero()
 {
     if (!bm25_seam_va)

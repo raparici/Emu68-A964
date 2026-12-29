@@ -19,6 +19,9 @@
 #include "config.h"
 #include "PPC.h"
 #include "A64.h"
+#ifdef BIGMIG_DE25
+#include "de25_ppcdiag.h"
+#endif
 
 namespace Emu68::PPC {
 
@@ -484,10 +487,17 @@ int mfspr(PPCTranslatorContext *tc, uint32_t opcode)
                 tc->emit(ldr_offset(ctx, reg_rd, __builtin_offsetof(PPCState, SPRG[7])));
                 break;
             case 287:   /* PVR */
+#ifdef BIGMIG_DE25
+                tc->emit({
+                    mov_immed_u16(reg_rd, 0x0202, 0),
+                    movk_immed_u16(reg_rd, 0x0008, 1)
+                });
+#else
                 tc->emit({
                     mov_immed_u16(reg_rd, (EMU68_VERSION_MAJOR << 8) | EMU68_VERSION_MINOR, 0),
                     movk_immed_u16(reg_rd, 0xee68, 1)
                 });
+#endif
                 break;
             case 916:   /* JIT_CACHE_TOTAL */
                 tc->emit(ldr_offset(ctx, reg_rd, __builtin_offsetof(PPCState, JIT_CACHE_TOTAL)));
@@ -803,13 +813,27 @@ int wait(PPCTranslatorContext *tc, uint32_t opcode)
     switch (wc) {
         case 0: {
             GPR base = GPR::allocate();
+#ifdef BIGMIG_DE25
+            tc->emit({
+                add64_immed(base, ctx, __builtin_offsetof(PPCState, INT64)),
+                ldxr64(base, tmp),
+                cbnz_64(tmp, 6),
+                mrs(tmp, sys_CNTP_CTL_EL0),
+                cmp_immed(tmp, 5),
+                b_cc(A64_CC_EQ, 3),
+                wfe(),
+                b(-6)
+            });
+#else
             tc->emit({
                 add64_immed(base, ctx, __builtin_offsetof(PPCState, INT64)),
                 ldxr64(base, tmp),
                 cbnz_64(tmp, 3),
                 wfe(),
-                b(-3),
-
+                b(-3)
+            });
+#endif
+            tc->emit({
                 /* Account the time spent waiting, as for waitrsv below */
                 mrs(tmp, sys_CNTPCT_EL0),
                 sub64_reg(timereg, tmp, timereg, LSL, 0),
@@ -840,6 +864,10 @@ int wait(PPCTranslatorContext *tc, uint32_t opcode)
     });
 
     tc->advancePC(4);
+#ifdef BIGMIG_DE25
+    tc->flushPC();
+    tc->emitStop();
+#endif
 
     return 1;
 }

@@ -22,8 +22,13 @@ set(CMAKE_PROJECT_tinystl_INCLUDE ${CMAKE_CURRENT_LIST_DIR}/submodule-newlib.cma
 
 add_compile_definitions(PISTORM PISTORM_ANY_MODEL BIGMIG_DE25)
 set(ENABLE_DISASM OFF CACHE BOOL "Enable disassembler" FORCE)
-add_compile_definitions(MMU_POOL_SIZE=512)
 add_compile_definitions(EMU68_LRU_SET_COUNT=1024)
+# The PowerPC's timer, stop and restart come from ppc_platform_poll() at each PPCMainLoop dispatch, which chained
+# PPC units (upstream v26.0) would skip while INT64 is 0. Off until the poll is reached another way.
+add_compile_definitions(EMU68_PPC_CHAINING=0)
+# Emu68's own memory at the top of the node as before v26.0 (32 MB of kernel pages): with 48 it would reach into
+# the ZZ9000 VRAM below it (bigmig_de25.h), and the board would turn the card off.
+add_compile_definitions(KERNEL_SYS_PAGES=16)
 set(BM25_CHIPMIRROR_DEFAULT 1 CACHE STRING "1 = the chip-RAM read mirror on at boot (the board's default); 0 = the twin")
 add_compile_definitions(BM25_CHIPMIRROR_DEFAULT=${BM25_CHIPMIRROR_DEFAULT})
 include_directories(${CMAKE_SOURCE_DIR}/src/pistorm ${BM25_DIR}/include)

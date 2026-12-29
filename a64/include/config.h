@@ -86,7 +86,9 @@
 #define VERSION_STRING_DATE ""
 #endif
 
+#ifndef KERNEL_SYS_PAGES
 #define KERNEL_SYS_PAGES        24
+#endif
 #define KERNEL_JIT_PAGES        32
 #define KERNEL_RSRVD_PAGES      (KERNEL_SYS_PAGES)
 

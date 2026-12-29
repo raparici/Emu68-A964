@@ -398,6 +398,18 @@ static inline void shadow_write_INTREQ(uint16_t value)
     }
 }
 
+#ifdef BIGMIG_DE25
+int bm25_z3_write(uint32_t far, uint64_t value, int size);
+int bm25_z3_read(uint32_t far, uint64_t *value, int size);
+
+/* de25_seam.c's INTENA fast path: the shadow step SYSWriteValToAddr takes for a word write to INTENA */
+void bm25_sys_intena_shadow(uint64_t value);
+void bm25_sys_intena_shadow(uint64_t value)
+{
+    shadow_write_INTENA(value);
+}
+#endif
+
 static int SYSWriteValToAddr_unlocked(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     D(kprintf("[JIT:SYS] SYSWriteValToAddr(0x%x, %d, %p)\n", value, size, far));
@@ -465,6 +477,12 @@ static int SYSWriteValToAddr_unlocked(uint64_t value, uint64_t value2, int size,
     if (far >= 0xff000000 && far <= 0xff00ffff) {
         kprintf("Z3 write access with far %08x, size %d, value %08x\n", far, size, value);
     }
+
+#ifdef BIGMIG_DE25
+    if (far >= 0x1000000 && bm25_z3_write(far, value, size)) {
+        return 1;
+    }
+#endif
 
     if (far >= 0x1000000) {
         return 1; // Unmapped Z3 address
@@ -597,6 +615,12 @@ static int SYSReadValFromAddr_unlocked(uint64_t *value, uint64_t *value2, int si
             return 1;
         }
     }
+
+#ifdef BIGMIG_DE25
+    if (far >= 0x1000000 && bm25_z3_read(far, value, size)) {
+        return 1;
+    }
+#endif
 
     if (far >= 0x1000000) {
         // Unmapped Z3 address
@@ -786,7 +810,12 @@ struct ps_bus_ticket ps_bus;
 
 int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
+#ifdef BIGMIG_DE25
+    /* The DE25-Nano board serialises the two cores' bus cycles itself, at its seam */
+    if (1)
+#else
     if (likely(!globals.ppc_enable))
+#endif
         return SYSWriteValToAddr_unlocked(value, value2, size, far);
 
     ps_bus_lock();
@@ -798,7 +827,11 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
 
 int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far)
 {
+#ifdef BIGMIG_DE25
+    if (1)
+#else
     if (likely(!globals.ppc_enable))
+#endif
         return SYSReadValFromAddr_unlocked(value, value2, size, far);
 
     ps_bus_lock();
@@ -2204,6 +2237,15 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
    
     /* Cortex-A76 (MT=1) encodes core ID in Aff1 (bits 15:8); older cores use Aff0. */
     cpu_id = (cpu_id & (1ULL << 24)) ? ((cpu_id >> 8) & 3) : (cpu_id & 3);
+
+#ifdef BIGMIG_DE25
+    if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
+    {
+        extern int bm25_a3d_prot_fault(uint64_t esr, uint64_t far, uint64_t elr);
+        if (bm25_a3d_prot_fault(esr, far, elr))
+            return;
+    }
+#endif
 
     if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
     {

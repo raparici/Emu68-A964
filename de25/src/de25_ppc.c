@@ -210,6 +210,8 @@ void __attribute__((noreturn)) bm25_ppc_restart_jump(uint32_t epoch)
 void bm25_ppc_rerun_ack(void);
 void bm25_ppc_rerun_ack(void)
 {
+    extern void bm25_ppc_jit_flush(void);   /* a64 PPC_ExecutionLoop.cpp: StartupPPC starts the JIT epoch from 0 again */
+    bm25_ppc_jit_flush();
     g_bm25_ppc.ints = 0;
     __atomic_store_n(&g_bm25_ppc.state, BM25_PPC_ARMED, __ATOMIC_RELEASE);
     bm25_ppc_rst_ack3(&g_bm25_ppc_rst);

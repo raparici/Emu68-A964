@@ -70,9 +70,11 @@ __asm__("   .section .startup           \n"
 
 "_start:                            \n"
 "       mrs     x9, MPIDR_EL1       \n" /* Non BSP cores should be sleeping (Aff0 on A53/A72, Aff1 on A76) */
+#ifndef BIGMIG_DE25
 "       lsr     x10, x9, #8         \n"
 "       orr     x9, x9, x10         \n"
-"       ands    x9, x9, #3          \n"
+#endif
+"       ands    x9, x9, #3          \n" /* DE25-Nano: Linux starts Emu68 on cpu2 (Aff1 2, Aff0 0), its BSP */
 "       b.eq    2f                  \n"
 "1:     wfe                         \n"
 "       b 1b                        \n"
@@ -928,6 +930,47 @@ void make_emu68_defaults_node()
     }
 }
 
+#ifndef BCM2712
+void __attribute__((weak)) platform_start_secondaries(void)
+{
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
+    kprintf("[BOOT] Waking up CPU 1\n");
+    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
+    *(uint64_t *)0xffffff90000000e0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
+    clear_entire_dcache();
+
+    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e0), temp_stack);
+
+    __asm__ volatile("sev");
+
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+
+    kprintf("[BOOT] Waking up CPU 2\n");
+    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
+    *(uint64_t *)0xffffff90000000e8 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
+    clear_entire_dcache();
+
+    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e8), temp_stack);
+
+    __asm__ volatile("sev");
+
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+
+    kprintf("[BOOT] Waking up CPU 3\n");
+    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
+    *(uint64_t *)0xffffff90000000f0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
+    clear_entire_dcache();
+
+    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000f0), temp_stack);
+
+    __asm__ volatile("sev");
+
+    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
+
+    __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
+}
+#endif
+
 void boot(void *dtree)
 {
     extern uint32_t powerpc_rom_size;
@@ -1405,41 +1448,7 @@ void boot(void *dtree)
         bcm2712_start_secondary_cores(&boot_lock, &temp_stack, _secondary_start);
     }
 #else
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
-    kprintf("[BOOT] Waking up CPU 1\n");
-    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-    *(uint64_t *)0xffffff90000000e0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
-    clear_entire_dcache();
-        
-    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e0), temp_stack);
-
-    __asm__ volatile("sev");
-
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
-
-    kprintf("[BOOT] Waking up CPU 2\n");
-    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-    *(uint64_t *)0xffffff90000000e8 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
-    clear_entire_dcache();
-        
-    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000e8), temp_stack);
-
-    __asm__ volatile("sev");
-
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
-
-    kprintf("[BOOT] Waking up CPU 3\n");
-    temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
-    *(uint64_t *)0xffffff90000000f0 = LE64(mmu_virt2phys((intptr_t)_secondary_start));
-    clear_entire_dcache();
-        
-    kprintf("[BOOT] Boot address set to %p, stack at %p\n", LE64(*(uint64_t*)0xffffff90000000f0), temp_stack);
-
-    __asm__ volatile("sev");
-
-    while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
-
-    __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
+    platform_start_secondaries();
 #endif
 
     __asm__ volatile("msr VBAR_EL1, %0"::"r"((uintptr_t)&__vectors_start));
@@ -2111,6 +2120,11 @@ void M68K_StartEmu(void *addr, void *fdt)
 #endif
 
     M68K_SetDefaults(&__m68k);
+
+#ifdef BIGMIG_DE25
+    extern void bm25_start_context(struct M68KState *ctx);
+    bm25_start_context(&__m68k);
+#endif
 
     kprintf("[JIT]\n");
     M68K_PrintContext(&__m68k);

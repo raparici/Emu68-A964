@@ -14,6 +14,15 @@
 #include "tlsf.h"
 #include "globals.h"
 #include "intc.h"
+#ifdef BIGMIG_DE25
+#include "de25_ppcdiag.h"
+#endif
+
+#ifdef BIGMIG_DE25
+#define BM25_L4_IPL67_DAIF msr_imm(3, 7, 7)
+#else
+#define BM25_L4_IPL67_DAIF msr_imm(3, 6, 7)
+#endif
 
 uint32_t EMIT_CLR_B_REG(struct TranslatorContext *ctx, uint16_t opcode)
 {
@@ -1295,7 +1304,7 @@ static uint32_t EMIT_MOVEtoSR(struct TranslatorContext *ctx, uint16_t opcode)
         b_cc(A64_CC_GT, 3),
         msr_imm(3, 7, 7), // Enable interrupts
         b(2),
-        msr_imm(3, 6, 7)  // Mask interrupts
+        BM25_L4_IPL67_DAIF  // Mask interrupts
     );
 
     *tmpptr = b(ctx->tc_CodePtr - tmpptr);
@@ -1726,7 +1735,7 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
         b_cc(A64_CC_GT, 3),
         msr_imm(3, 7, 7), // Enable interrupts
         b(2),
-        msr_imm(3, 6, 7)  // Mask interrupts
+        BM25_L4_IPL67_DAIF  // Mask interrupts
     );
 
     uint8_t timereg = RA_AllocARMRegister(ctx);
@@ -1881,7 +1890,7 @@ static uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode)
         b_cc(A64_CC_GT, 3),
         msr_imm(3, 7, 7), // Enable interrupts
         b(2),
-        msr_imm(3, 6, 7)  // Mask interrupts
+        BM25_L4_IPL67_DAIF  // Mask interrupts
     );
 
     *branch_privilege = b(ctx->tc_CodePtr - branch_privilege);
@@ -1936,6 +1945,9 @@ static uint32_t EMIT_RTD(struct TranslatorContext *ctx, uint16_t opcode)
     EMIT_ResetOffsetPC(ctx);
     EMIT(ctx, mov_reg(REG_PC, tmp2));
     RA_SetDirtyM68kRegister(ctx, 15);
+#ifdef BIGMIG_DE25
+    EMIT_IndirectExit(ctx);
+#endif
     EMIT(ctx, INSN_TO_LE(0xffffffff));
     RA_FreeARMRegister(ctx, tmp);
     RA_FreeARMRegister(ctx, tmp2);
@@ -1986,7 +1998,12 @@ static uint32_t EMIT_RTS(struct TranslatorContext *ctx, uint16_t opcode)
         );
     }
     else
+    {
+#ifdef BIGMIG_DE25
+        EMIT_IndirectExit(ctx);
+#endif
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+    }
 
     return 1;
 }
@@ -2039,6 +2056,9 @@ static uint32_t EMIT_RTR(struct TranslatorContext *ctx, uint16_t opcode)
     EMIT(ctx, ldr_offset_postindex(sp, REG_PC, 4));
     EMIT_ResetOffsetPC(ctx);
     RA_SetDirtyM68kRegister(ctx, 15);
+#ifdef BIGMIG_DE25
+    EMIT_IndirectExit(ctx);
+#endif
     EMIT(ctx, INSN_TO_LE(0xffffffff));
     RA_FreeARMRegister(ctx, mask);
     RA_FreeARMRegister(ctx, tmp);
@@ -2058,6 +2078,9 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t sp = 0xff;
     uint32_t *tmpptr;
     int illegal = 0;
+#ifdef BIGMIG_DE25
+    extern int bm25_guest_ignore;
+#endif
     union {
         uint16_t u16[4];
         uint64_t u64;
@@ -2106,6 +2129,13 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                     and_immed(tmp, reg, (mask >> 16) & 0x3f, mask & 0x3f),
                     mov_reg_to_simd(REG_CACR, tmp)
                 );
+#ifdef BIGMIG_DE25
+                if (bm25_guest_ignore)
+                    EMIT(ctx,
+                        orr_immed(tmp, tmp, (mask >> 16) & 0x3f, mask & 0x3f),
+                        mov_reg_to_simd(REG_CACR, tmp)
+                    );
+#endif
 
                 void check_cacr();
 
@@ -2158,9 +2188,15 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 );
                 break;
             case 0x0ea: /* JITSCFTHRESH - Maximal number of JIT units for "soft" cache flush */
+#ifdef BIGMIG_DE25
+                if (bm25_guest_ignore) break;
+#endif
                 EMIT(ctx, str_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, JIT_SOFTFLUSH_THRESH)));
                 break;
             case 0x0eb: /* JITCTRL - JIT control register */
+#ifdef BIGMIG_DE25
+                if (bm25_guest_ignore) break;
+#endif
                 EMIT(ctx, 
                     mov_reg(12, XZR), // <-- reset x12 so that the JIT loop breaks
                     str_offset(ctxreg, reg, __builtin_offsetof(struct M68KState, JIT_CONTROL))
@@ -2228,6 +2264,8 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 RA_FreeARMRegister(ctx, tmp);
                 break;
             case 0x1e0: /* JITCTRL2 - JIT second control register */
+#ifdef BIGMIG_DE25
+#endif
                 tmp = RA_AllocARMRegister(ctx);
                 tmp2 = RA_AllocARMRegister(ctx);
                 EMIT(ctx,
@@ -2240,7 +2278,12 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                     tbz(reg, 30, 2),
                         strb_offset(ctxreg, WZR, __builtin_offsetof(struct M68KState, INTF.PPC)),
                     tbz(reg, 29, 2),
-                        strb_offset(ctxreg, WZR, __builtin_offsetof(struct M68KState, INTF.ARM)),
+                        strb_offset(ctxreg, WZR, __builtin_offsetof(struct M68KState, INTF.ARM))
+                );
+#ifdef BIGMIG_DE25
+                if (!bm25_guest_ignore)
+#endif
+                EMIT(ctx,
                     ands_immed(tmp, reg, 29, 0),
                     str_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, JIT_CONTROL2))
                 );
@@ -2254,6 +2297,19 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                     bic_immed(tmp, tmp, 1, 32 - 15), // Clear E bit, do not allow turning on MMU
                     strh_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, TCR))
                 );
+#ifdef BIGMIG_DE25
+                {
+                    extern uint32_t bm25_guest_tc_raw;
+                    u.u64 = (uintptr_t)&bm25_guest_tc_raw;
+                    EMIT(ctx,
+                        mov64_immed_u16(tmp, u.u16[3], 0),
+                        movk64_immed_u16(tmp, u.u16[2], 1),
+                        movk64_immed_u16(tmp, u.u16[1], 2),
+                        movk64_immed_u16(tmp, u.u16[0], 3),
+                        str_offset(tmp, reg, 0)
+                    );
+                }
+#endif
                 RA_FreeARMRegister(ctx, tmp);
                 break;
             case 0x004: // ITT0
@@ -2598,11 +2654,32 @@ static uint32_t EMIT_MOVEUSP(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#ifdef BIGMIG_DE25
+static uint16_t *bm25_known_ea_target(struct TranslatorContext *ctx, uint16_t opcode)
+{
+    switch (opcode & 0x3f) {
+    case 0x38:  /* abs.w: sign-extended */
+        return (uint16_t *)(uintptr_t)(uint32_t)(int32_t)(int16_t)cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
+    case 0x39:  /* abs.l */
+        return (uint16_t *)(uintptr_t)cache_read_32(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr);
+    case 0x3a:
+        return (uint16_t *)(uintptr_t)(uint32_t)((uintptr_t)ctx->tc_M68kCodePtr
+                    + (int16_t)cache_read_16(ICACHE, (uintptr_t)ctx->tc_M68kCodePtr));
+    default:
+        return NULL;
+    }
+}
+#endif
+
 static uint32_t EMIT_JSR(struct TranslatorContext *ctx, uint16_t opcode)
 {
     uint8_t ext_words = 0;
     uint8_t ea = 0xff;
     uint8_t sp = 0xff;
+
+#ifdef BIGMIG_DE25
+    uint16_t *known = bm25_known_ea_target(ctx, opcode);
+#endif
 
     sp = RA_MapM68kRegister(ctx, 15);
     EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1, NULL);
@@ -2614,6 +2691,12 @@ static uint32_t EMIT_JSR(struct TranslatorContext *ctx, uint16_t opcode)
     EMIT(ctx, mov_reg(REG_PC, ea));
     ctx->tc_M68kCodePtr += ext_words;
     RA_FreeARMRegister(ctx, ea);
+#ifdef BIGMIG_DE25
+    if (known)
+        EMIT_KnownTargetExit(ctx, known);
+    else
+        EMIT_IndirectExit(ctx);
+#endif
     EMIT(ctx, INSN_TO_LE(0xffffffff));
 
     return 1;
@@ -2624,11 +2707,20 @@ static uint32_t EMIT_JMP(struct TranslatorContext *ctx, uint16_t opcode)
     uint8_t ext_words = 0;
     uint8_t ea = REG_PC;
 
+#ifdef BIGMIG_DE25
+    uint16_t *known = bm25_known_ea_target(ctx, opcode);
+#endif
     /* JMP immediate cound be faster... */
     EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 0, NULL);
     EMIT_ResetOffsetPC(ctx);
     ctx->tc_M68kCodePtr += ext_words;
     RA_FreeARMRegister(ctx, ea);
+#ifdef BIGMIG_DE25
+    if (known)
+        EMIT_KnownTargetExit(ctx, known);
+    else
+        EMIT_IndirectExit(ctx);
+#endif
     EMIT(ctx, INSN_TO_LE(0xffffffff));
 
     return 1;
@@ -3387,6 +3479,13 @@ void check_cacr()
 
     change = old_cacr ^ cacr;
     old_cacr = cacr;
+
+#ifdef BIGMIG_DE25
+    {
+        extern void bm25_cacr_edge(uint32_t change, uint32_t cacr);
+        bm25_cacr_edge(change, cacr);
+    }
+#endif
 
     /* Test if IE bit of CACR has changed and if it is clear now */
     if ((change & CACR_IE) && (cacr & CACR_IE) == 0)
